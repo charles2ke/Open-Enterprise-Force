@@ -1,6 +1,7 @@
 import type { NotificationDTO, PresenceViewer, RealtimeServerMessage } from '@titoforce/shared';
 import type { RecordChangeEvent } from './events.ts';
 import type { Principal } from './principal.ts';
+import type { OwnerRoleCache } from './sharing.ts';
 
 /** One signed-in browser tab (or app) connected to `/api/realtime`. */
 export interface RealtimeConnection {
@@ -25,7 +26,7 @@ interface ClientState {
 const FLUSH_MS = 40;
 
 /** The changes a principal may learn about (wired to `RecordService.visibleChanges`). */
-export type ChangeFilter = (principal: Principal, events: RecordChangeEvent[]) => Promise<RecordChangeEvent[]>;
+export type ChangeFilter = (principal: Principal, events: RecordChangeEvent[], ownerRoles: OwnerRoleCache) => Promise<RecordChangeEvent[]>;
 
 /** Whether a principal can see a field (wired to field permissions). */
 export type FieldFilter = (principal: Principal, object: string, field: string) => boolean;
@@ -128,11 +129,12 @@ export class RealtimeHub {
   private async deliver(events: RecordChangeEvent[]): Promise<void> {
     // Read access depends on the user and their role (with sharing rules): tabs of the same user share the check.
     const checks = new Map<string, Promise<RecordChangeEvent[]>>();
+    const ownerRoles: OwnerRoleCache = new Map();
     const visibleTo = (principal: Principal) => {
       const key = `${principal.userId}\u0000${principal.roleId}`;
       let check = checks.get(key);
       if (!check) {
-        check = this.visibleChanges(principal, events).catch((err) => {
+        check = this.visibleChanges(principal, events, ownerRoles).catch((err) => {
           console.error('[realtime] checking read access failed', err);
           return [];
         });

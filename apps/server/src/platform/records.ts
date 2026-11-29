@@ -27,7 +27,7 @@ import { relatedListOptions } from './layouts.ts';
 import { isComputedField, type MetadataService } from './metadata.ts';
 import { assertCanCreate, assertCanReadObject, canChangeOwner, canSeeField, fieldAccessOf, objectPermission, type Principal } from './principal.ts';
 import { type BuildContext, fieldExpr, filterSql, searchTermsSql, sortSql } from './query-builder.ts';
-import { type Predicate, type SharingService, sharedRecordsSql } from './sharing.ts';
+import { type OwnerRoleCache, type Predicate, type SharingService, sharedRecordsSql } from './sharing.ts';
 import type { UserService } from './users.ts';
 
 interface RecordRow {
@@ -286,7 +286,7 @@ export class RecordService {
    * The changes the principal may learn about (realtime updates): to records it can read, or could read before the
    * change or deletion. Stored records are checked in the database, earlier states against the sharing rules.
    */
-  async visibleChanges(principal: Principal, events: RecordChangeEvent[]): Promise<RecordChangeEvent[]> {
+  async visibleChanges(principal: Principal, events: RecordChangeEvent[], ownerRoles: OwnerRoleCache = new Map()): Promise<RecordChangeEvent[]> {
     const byObject = new Map<string, RecordChangeEvent[]>();
     for (const e of events) byObject.set(e.object, [...(byObject.get(e.object) ?? []), e]);
     const visible = new Set<RecordChangeEvent>();
@@ -305,7 +305,7 @@ export class RecordService {
           continue;
         }
         for (const state of e.type === 'deleted' ? [e.record, e.previous] : [e.previous]) {
-          if (state && (await this.sharing.sharesState(principal, object, toFlat(state), rules))) {
+          if (state && (await this.sharing.sharesState(principal, object, toFlat(state), rules, ownerRoles))) {
             visible.add(e);
             break;
           }

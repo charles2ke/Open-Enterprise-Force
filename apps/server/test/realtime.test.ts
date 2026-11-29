@@ -313,6 +313,51 @@ describe('realtime messages', () => {
     }
   });
 
+  it('looks up each owner once per delivery batch across recipients and refreshes the cache next batch', async () => {
+    await s.users.upsertRole({
+      id: 'owner_share_rep', name: 'Owner Share Rep', description: '',
+      permissions: { setup: false, viewSensitive: false, manageAutomations: false, manageAgents: false, objects: { account: { read: 'own', create: true, edit: 'own', delete: 'own' } } },
+    });
+    for (const key of ['ownerrep1', 'ownerrep2']) {
+      await s.users.createUser({ email: `${key}@titoforce.example`, name: key, roleId: 'owner_share_rep', password: 'titoforce' });
+      sessions[key] = await signIn(key);
+    }
+    const rule = await s.sharing.create({
+      object: 'account', name: 'Manager owners', description: '', type: 'owner', ownerRoles: ['sales_manager'],
+      criteria: null, shareWith: ['owner_share_rep'], access: 'read', active: true,
+    });
+    try {
+      const clients = await Promise.all([connectAs('ownerrep1'), connectAs('ownerrep2')]);
+      const row = (await s.db.get<{ id: string }>("SELECT id FROM records WHERE object_api_name = 'account' LIMIT 1"))!;
+      const record = (await s.records.getRaw(row.id))!;
+      const principal = await s.users.principalForUser(sessions.maria!.id);
+      const lookup = vi.spyOn(s.users, 'getUser');
+      const sendBatch = (suffix: string) => {
+        for (const [id, ownerId] of [['shared1', sessions.maria!.id], ['shared2', sessions.maria!.id], ['hidden', sessions.james!.id], ['missing1', 'usr_missing'], ['missing2', 'usr_missing']] as const) {
+          s.realtime.recordChanged({ type: 'deleted', object: 'account', record: { ...record, id: `${id}_${suffix}`, ownerId }, previous: null, changed: [], principal });
+        }
+        return s.realtime.flush();
+      };
+      await sendBatch('first');
+      await Promise.all(clients.map((client) => client.sync()));
+      for (const client of clients) {
+        expect(client.messages.filter((m) => m.type === 'records')).toMatchObject([{ action: 'deleted', ids: ['shared1_first', 'shared2_first'] }]);
+      }
+      expect(lookup.mock.calls.map(([id]) => id).sort()).toEqual([sessions.james!.id, sessions.maria!.id, 'usr_missing'].sort());
+      await s.users.updateUser(sessions.maria!.id, { roleId: 'sales_rep' });
+      lookup.mockClear();
+      await sendBatch('second');
+      await Promise.all(clients.map((client) => client.sync()));
+      for (const client of clients) {
+        expect(client.messages.filter((m) => m.type === 'records')).toMatchObject([{ action: 'deleted', ids: ['shared1_first', 'shared2_first'] }]);
+      }
+      expect(lookup.mock.calls.map(([id]) => id).sort()).toEqual([sessions.james!.id, sessions.maria!.id, 'usr_missing'].sort());
+    } finally {
+      await s.users.updateUser(sessions.maria!.id, { roleId: 'sales_manager' });
+      await s.sharing.delete(rule.id);
+    }
+  });
+
   it('show who is viewing and editing a record, to people who can read it', async () => {
     const accountId = (await s.db.get<{ id: string }>("SELECT id FROM records WHERE object_api_name = 'account' ORDER BY id LIMIT 1"))!.id;
     const maria = await connectAs('maria');

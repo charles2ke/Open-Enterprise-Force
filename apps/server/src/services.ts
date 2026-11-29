@@ -109,7 +109,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   notifications.onCreated = (userId, n) => realtime.notify(userId, n);
   events.on(async (e) => realtime.recordChanged(e));
   const records = new RecordService(db, metadata, users, sharing, events);
-  realtime.visibleChanges = (principal, changes) => records.visibleChanges(principal, changes);
+  realtime.visibleChanges = (principal, changes, ownerRoles) => records.visibleChanges(principal, changes, ownerRoles);
   realtime.fieldVisible = (principal, object, field) => {
     const f = metadata.get(object)?.fields.find((x) => x.apiName === field);
     return !f || canSeeField(principal, object, f);

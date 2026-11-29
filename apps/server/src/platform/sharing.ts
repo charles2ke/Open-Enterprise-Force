@@ -46,6 +46,8 @@ export interface Predicate {
   params: SqlParam[];
 }
 
+export type OwnerRoleCache = Map<string, Promise<string | null>>;
+
 /**
  * SQL condition (on the `records` table) for records the user owns or that one of the rules shares. Criteria that no
  * longer compile, e.g. after a field was deleted, share nothing.
@@ -112,14 +114,18 @@ export class SharingService {
    * Whether the principal owns a record in the given state (flattened, see `toFlat`) or one of `rules` shares it: the
    * in-memory counterpart of `sharedRecordsSql`, for states that are no longer stored (before a change, or deleted).
    */
-  async sharesState(principal: Principal, object: string, values: Record<string, unknown>, rules: SharingRule[]): Promise<boolean> {
+  async sharesState(principal: Principal, object: string, values: Record<string, unknown>, rules: SharingRule[], ownerRoles: OwnerRoleCache = new Map()): Promise<boolean> {
     const ownerId = typeof values.owner_id === 'string' ? values.owner_id : null;
     if (ownerId && ownerId === principal.userId) return true;
-    let ownerRole: string | null | undefined;
     for (const rule of rules) {
       if (rule.type === 'owner') {
         if (!ownerId || !rule.ownerRoles.length) continue;
-        if (ownerRole === undefined) ownerRole = (await this.users.getUser(ownerId))?.roleId ?? null;
+        let lookup = ownerRoles.get(ownerId);
+        if (!lookup) {
+          lookup = this.users.getUser(ownerId).then((user) => user?.roleId ?? null);
+          ownerRoles.set(ownerId, lookup);
+        }
+        const ownerRole = await lookup;
         if (ownerRole && rule.ownerRoles.includes(ownerRole)) return true;
       } else if (rule.criteria?.rules.length) {
         try {
