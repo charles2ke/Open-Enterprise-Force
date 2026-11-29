@@ -1,6 +1,6 @@
 import { CircleAlert, CircleCheck, X } from 'lucide-react';
 import { createContext, type ReactNode, useCallback, useContext, useRef, useState } from 'react';
-import { t } from '../i18n/index.ts';
+import { t, useLocale } from '../i18n/index.ts';
 import { Button, cx, Modal } from './ui.tsx';
 
 type Toast = { id: number; kind: 'success' | 'error'; message: string };
@@ -17,6 +17,7 @@ export const useToast = () => {
 export const useConfirm = () => useContext(ConfirmContext);
 
 export function FeedbackProvider({ children }: { children: ReactNode }) {
+  useLocale();
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirm, setConfirm] = useState<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(null);
   const next = useRef(1);

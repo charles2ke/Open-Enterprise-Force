@@ -1,17 +1,23 @@
-import { type ComponentType, lazy, type LazyExoticComponent, Suspense } from 'react';
+import { cloneElement, type ComponentType, lazy, type LazyExoticComponent, type ReactElement, Suspense } from 'react';
 import { createBrowserRouter } from 'react-router';
 import { RequireAuth } from './components/RequireAuth.tsx';
 import { Shell } from './components/Shell.tsx';
 import { Loading } from './components/ui.tsx';
+import { useLocale } from './i18n/index.ts';
 import { HomeRedirect } from './pages/HomeRedirect.tsx';
 import NotFound, { RouteError } from './pages/NotFound.tsx';
 
 type Page = LazyExoticComponent<ComponentType>;
-const page = (C: Page) => (
-  <Suspense fallback={<Loading />}>
-    <C />
-  </Suspense>
-);
+function LocaleRoute({ element }: { element: ReactElement }) {
+  useLocale();
+  return cloneElement(element);
+}
+const localized = (element: ReactElement) => <LocaleRoute element={element} />;
+function LocalePage({ component: C }: { component: Page }) {
+  useLocale();
+  return <Suspense fallback={<Loading />}><C /></Suspense>;
+}
+const page = (component: Page) => <LocalePage component={component} />;
 
 const Login = lazy(() => import('./pages/Login.tsx'));
 const Signup = lazy(() => import('./pages/Signup.tsx'));
@@ -49,18 +55,18 @@ const SetupSandboxes = lazy(() => import('./pages/setup/Sandboxes.tsx'));
 const SetupSandboxDeploy = lazy(() => import('./pages/setup/Sandboxes.tsx').then((m) => ({ default: m.SandboxDeploy })));
 
 export const router = createBrowserRouter([
-  { path: '/login', element: page(Login), errorElement: <RouteError /> },
-  { path: '/signup', element: page(Signup), errorElement: <RouteError /> },
-  { path: '/f/:formId', element: page(PublicForm), errorElement: <RouteError /> },
+  { path: '/login', element: page(Login), errorElement: localized(<RouteError />) },
+  { path: '/signup', element: page(Signup), errorElement: localized(<RouteError />) },
+  { path: '/f/:formId', element: page(PublicForm), errorElement: localized(<RouteError />) },
   {
-    element: <RequireAuth />,
-    errorElement: <RouteError />,
+    element: localized(<RequireAuth />),
+    errorElement: localized(<RouteError />),
     children: [
       {
-        element: <Shell />,
-        errorElement: <RouteError />,
+        element: localized(<Shell />),
+        errorElement: localized(<RouteError />),
         children: [
-          { index: true, element: <HomeRedirect /> },
+          { index: true, element: localized(<HomeRedirect />) },
           { path: 'app/:appId', element: page(AppHome) },
           { path: 'o/:object', element: page(ObjectList) },
           { path: 'r/:id', element: page(RecordPage) },
@@ -98,7 +104,7 @@ export const router = createBrowserRouter([
               { path: 'sandboxes/:id', element: page(SetupSandboxDeploy) },
             ],
           },
-          { path: '*', element: <NotFound /> },
+          { path: '*', element: localized(<NotFound />) },
         ],
       },
     ],

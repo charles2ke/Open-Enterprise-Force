@@ -208,11 +208,22 @@ test('a role that requires two-factor authentication has its users set it up whe
     await expect(page.getByRole('heading', { name: 'Set up two-factor authentication' })).toBeVisible();
     await expect(page.getByRole('img', { name: 'QR code for your authenticator app' })).toBeVisible();
     const secret = (await page.getByLabel('Setup key', { exact: true }).innerText()).replace(/\s/g, '');
+    await page.getByLabel('Language').selectOption('es');
+    await expect(page.getByRole('heading', { name: 'Configurar la autenticación de dos factores' })).toBeVisible();
+    await expect(page.getByLabel('Clave de configuración', { exact: true })).toHaveText(new RegExp(secret.split('').join('\\s*')));
+    await page.getByLabel('Idioma').selectOption('en');
+    await expect(page.getByLabel('Setup key', { exact: true })).toBeVisible();
     await snap(page, '22-login-mfa-setup');
     await page.getByLabel('Authentication code').fill(totp(secret));
     await page.getByRole('button', { name: 'Verify and sign in' }).click();
     await expect(page.getByRole('heading', { name: 'Save your recovery codes' })).toBeVisible();
     await expect(page.getByRole('list', { name: 'Recovery codes' }).getByRole('listitem')).toHaveCount(10);
+    const codes = await page.getByRole('list', { name: 'Recovery codes' }).getByRole('listitem').allTextContents();
+    await page.getByLabel('Language').selectOption('es');
+    await expect(page.getByRole('heading', { name: 'Guarde sus códigos de recuperación' })).toBeVisible();
+    expect(await page.getByRole('list', { name: 'Códigos de recuperación' }).getByRole('listitem').allTextContents()).toEqual(codes);
+    await page.getByLabel('Idioma').selectOption('en');
+    await expect(page.getByRole('heading', { name: 'Save your recovery codes' })).toBeVisible();
     await snap(page, '23-login-recovery-codes');
     await page.getByRole('button', { name: 'Continue' }).click();
     await expect(page.getByRole('heading', { name: /, Noah$/ })).toBeVisible();
@@ -228,6 +239,10 @@ test('a role that requires two-factor authentication has its users set it up whe
 
     // Signing in now takes a code. Each code works once, so use the next one.
     await signInWithPassword(page, 'noah');
+    await expect(page.getByRole('heading', { name: 'Two-factor authentication', exact: true })).toBeVisible();
+    await page.getByLabel('Language').selectOption('es');
+    await expect(page.getByRole('heading', { name: 'Autenticación de dos factores', exact: true })).toBeVisible();
+    await page.getByLabel('Idioma').selectOption('en');
     await expect(page.getByRole('heading', { name: 'Two-factor authentication', exact: true })).toBeVisible();
     await page.getByLabel('Authentication code').fill(totp(secret, Date.now() + 30_000));
     await snap(page, '25-login-mfa-code');
@@ -247,6 +262,39 @@ test('a role that requires two-factor authentication has its users set it up whe
     await page.getByRole('dialog', { name: 'Reset two-factor authentication for Noah Williams?' }).getByRole('button', { name: 'Reset' }).click();
     await expect(page.getByText('Two-factor authentication reset', { exact: true })).toBeVisible();
     await expect(dialog).toContainText('Two-factor authentication was reset.');
+  } finally {
+    await restoreRole(request, original);
+    await resetMfa(request, 'noah');
+  }
+});
+
+test('a native sign-in keeps its pending token when the recovery-code language changes', async ({ page, request }) => {
+  await signInRequest(request, 'admin');
+  const original = await role(request, 'employee');
+  try {
+    const updated = await request.put('/api/roles/employee', {
+      data: { name: original.name, description: original.description, permissions: { ...original.permissions, requireMfa: true } },
+    });
+    expect(updated.ok()).toBe(true);
+    await page.addInitScript(() => {
+      Object.assign(window, { Capacitor: { isNativePlatform: () => true } });
+      localStorage.setItem('tf.server', location.origin);
+    });
+    await signInWithPassword(page, 'noah');
+    await expect(page.getByRole('heading', { name: 'Set up two-factor authentication' })).toBeVisible();
+    const secret = (await page.getByLabel('Setup key', { exact: true }).innerText()).replace(/\s/g, '');
+    await page.getByLabel('Authentication code').fill(totp(secret));
+    await page.getByRole('button', { name: 'Verify and sign in' }).click();
+    await expect(page.getByRole('heading', { name: 'Save your recovery codes' })).toBeVisible();
+    const codes = await page.getByRole('list', { name: 'Recovery codes' }).getByRole('listitem').allTextContents();
+    await page.getByLabel('Language').selectOption('es');
+    await expect(page.getByRole('heading', { name: 'Guarde sus códigos de recuperación' })).toBeVisible();
+    expect(await page.getByRole('list', { name: 'Códigos de recuperación' }).getByRole('listitem').allTextContents()).toEqual(codes);
+    await page.getByLabel('Idioma').selectOption('en');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { name: /, Noah$/ })).toBeVisible();
+    const tokens = await page.evaluate(() => JSON.parse(localStorage.getItem('tf.tokens') ?? '{}') as Record<string, string>);
+    expect(Object.values(tokens).some((token) => typeof token === 'string' && token.length > 0)).toBe(true);
   } finally {
     await restoreRole(request, original);
     await resetMfa(request, 'noah');

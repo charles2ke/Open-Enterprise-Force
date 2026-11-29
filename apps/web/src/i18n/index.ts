@@ -7,7 +7,7 @@ import type { PluralCategory, PluralForms, PluralMessage } from './plural.ts';
  *
  * - The English catalog (messages/en) is the source of truth; its shape defines every message key.
  * - Other locales are typed as `Translation`, so `npm run typecheck` fails when a key is missing or misspelled.
- * - `t()` is a plain function: components re-render on a locale switch because the app tree is keyed by locale.
+ * - `t()` is a plain function: route components subscribe to locale changes and re-render without losing their state.
  */
 
 export const LOCALES = [

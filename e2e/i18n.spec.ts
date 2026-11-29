@@ -7,9 +7,13 @@ test.describe('in a French browser', () => {
   test('the sign-in page follows the browser language until someone picks another', async ({ page }) => {
     await page.goto('/login');
     await expect(page.getByRole('heading', { name: 'Connexion' })).toBeVisible();
+    await page.locator('#login-email').fill('someone@example.test');
+    await page.locator('#login-password').fill('password123');
     await page.getByLabel('Langue').selectOption('Deutsch');
     await expect(page.getByRole('heading', { name: 'Anmelden' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Anmelden' })).toBeVisible();
+    await expect(page.locator('#login-email')).toHaveValue('someone@example.test');
+    await expect(page.locator('#login-password')).toHaveValue('password123');
     await snap(page, '25-sign-in-german');
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Anmelden' })).toBeVisible();
