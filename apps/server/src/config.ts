@@ -9,8 +9,10 @@ export interface AiConfig {
 }
 
 export interface IntegrationsConfig {
-  /** External base URL of this server (OAuth redirects, Twilio webhooks, calendar feed links). */
+  /** External base URL of the organization (Twilio webhooks, calendar feed links); see tenancy/urls.ts. */
   publicUrl: string;
+  /** External base URL of the server itself: Google and Microsoft redirect to one address for every organization. */
+  serverUrl: string;
   /** Key for encrypting stored mailbox and calendar credentials. */
   secretKey: string | null;
   /** Without a secret key, credentials are refused (production) or encrypted with a generated key kept in the database (development). */
@@ -34,7 +36,18 @@ export interface IntegrationsConfig {
 export interface Config {
   port: number;
   host: string;
+  /** Database of the default organization; it also lists the other organizations, whose databases sit next to it. */
   databaseUrl: string;
+  /** Name given to the default organization when the control plane is first created. */
+  defaultOrgName: string;
+  /** Route requests by subdomain (`acme.<baseDomain>` → organization "acme"); null disables host routing. */
+  baseDomain: string | null;
+  /** Lets anyone create a new organization from the sign-in page. */
+  allowSignup: boolean;
+  /** Connection pool size for each additional organization database on PostgreSQL. */
+  tenantPoolSize: number;
+  /** Extra origins (e.g. the mobile app's) allowed to call the API with bearer tokens. */
+  corsOrigins: string[];
   seedDemo: boolean;
   adminEmail: string | null;
   adminPassword: string | null;
@@ -43,7 +56,7 @@ export interface Config {
   /** Trust X-Forwarded-* headers (client IPs for rate limiting) when running behind a reverse proxy. */
   trustProxy: boolean;
   logLevel: string;
-  /** External base URL used to build single sign-on redirect URLs; the request's origin when unset. */
+  /** External base URL of the organization, for single sign-on redirect URLs; the request's address when unset. */
   publicUrl: string | null;
   /** Encrypts MFA secrets and SSO client secrets stored in the database when set. */
   secretKey: string | null;
@@ -108,8 +121,10 @@ export function resolveIntegrationsConfig(env: NodeJS.ProcessEnv, port: number):
       ? { accountSid: env.TITO_TWILIO_ACCOUNT_SID, authToken: env.TITO_TWILIO_AUTH_TOKEN, number: env.TITO_TWILIO_NUMBER }
       : null;
   const callingCode = (env.TITO_DEFAULT_CALLING_CODE ?? '').trim().replace(/^\+/, '');
+  const serverUrl = (env.TITO_PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, '');
   return {
-    publicUrl: (env.TITO_PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, ''),
+    publicUrl: serverUrl,
+    serverUrl,
     secretKey: env.TITO_SECRET_KEY || null,
     requireSecretKey: env.NODE_ENV === 'production',
     smtpUrl: env.TITO_SMTP_URL || null,
@@ -130,6 +145,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     host: env.TITO_HOST ?? '127.0.0.1',
     databaseUrl: env.TITO_DATABASE_URL ?? env.DATABASE_URL ?? `sqlite:${resolve(import.meta.dirname, '../../../data/titoforce.db')}`,
+    defaultOrgName: env.TITO_ORG_NAME?.trim() || 'Default organization',
+    baseDomain: env.TITO_BASE_DOMAIN?.trim().toLowerCase().replace(/^\.+|\.+$/g, '') || null,
+    allowSignup: env.TITO_ALLOW_SIGNUP === 'true',
+    tenantPoolSize: Math.max(1, Number(env.TITO_TENANT_POOL_SIZE ?? 3) || 3),
+    corsOrigins: (env.TITO_CORS_ORIGINS ?? '')
+      .split(',')
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
     // Demo data (with well-known passwords) is on by default for local evaluation, but never implicitly in production.
     seedDemo: env.TITO_SEED_DEMO ? env.TITO_SEED_DEMO !== 'false' : env.NODE_ENV !== 'production',
     adminEmail: env.TITO_ADMIN_EMAIL ?? null,

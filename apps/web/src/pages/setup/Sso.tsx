@@ -6,18 +6,19 @@ import { api, errorMessage } from '../../api.ts';
 import { useConfirm, useToast } from '../../components/feedback.tsx';
 import { InlineToggle } from '../../components/pickers.tsx';
 import { Badge, Button, cx, EmptyState, ErrorBanner, FormField, IconButton, KeyValue, Loading, Modal, PageHeader, Toggle } from '../../components/ui.tsx';
+import { type MessageKey, t, tx } from '../../i18n/index.ts';
 
 type TokenAuthMethod = OidcSettings['tokenAuthMethod'];
 type UrlRow = { label: string; value: string };
 
-const TYPE_LABELS: Record<SsoProviderType, string> = { oidc: 'OpenID Connect', saml: 'SAML 2.0' };
-const TYPES: { id: SsoProviderType; text: string }[] = [
-  { id: 'oidc', text: 'For most identity providers, e.g. Okta, Microsoft Entra ID, Google Workspace or Auth0.' },
-  { id: 'saml', text: 'For identity providers that only offer SAML, e.g. AD FS.' },
+const TYPE_LABELS: Record<SsoProviderType, MessageKey> = { oidc: 'setupSso.types.oidc.label', saml: 'setupSso.types.saml.label' };
+const TYPES: { id: SsoProviderType; text: MessageKey }[] = [
+  { id: 'oidc', text: 'setupSso.types.oidc.help' },
+  { id: 'saml', text: 'setupSso.types.saml.help' },
 ];
-const TOKEN_AUTH: { id: TokenAuthMethod; label: string }[] = [
-  { id: 'client_secret_basic', label: 'Basic (client_secret_basic)' },
-  { id: 'client_secret_post', label: 'POST body (client_secret_post)' },
+const TOKEN_AUTH: { id: TokenAuthMethod; label: MessageKey }[] = [
+  { id: 'client_secret_basic', label: 'setupSso.tokenAuthMethods.basic' },
+  { id: 'client_secret_post', label: 'setupSso.tokenAuthMethods.post' },
 ];
 const DEFAULT_SCOPES = 'openid email profile';
 const ID_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
@@ -63,11 +64,11 @@ function inputOf(p: SsoProvider) {
 }
 
 function urlRows(type: SsoProviderType, urls: SsoProvider['urls']): UrlRow[] {
-  if (type === 'oidc') return [{ label: 'Redirect URI', value: urls.redirect ?? '' }];
+  if (type === 'oidc') return [{ label: t('setupSso.urls.redirect'), value: urls.redirect ?? '' }];
   return [
-    { label: 'ACS URL', value: urls.acs ?? '' },
-    { label: 'Entity ID', value: urls.entityId ?? '' },
-    { label: 'Metadata URL', value: urls.metadata ?? '' },
+    { label: t('setupSso.urls.acs'), value: urls.acs ?? '' },
+    { label: t('setupSso.urls.entityId'), value: urls.entityId ?? '' },
+    { label: t('setupSso.urls.metadata'), value: urls.metadata ?? '' },
   ];
 }
 
@@ -96,22 +97,22 @@ function CopyButton({ label, value, disabled }: { label: string; value: string; 
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
   }, [copied]);
   return (
     <IconButton
       icon={copied ? Check : Copy}
-      label={`Copy ${label}`}
+      label={t('setupSso.copy.label', { label })}
       disabled={disabled}
       className="shrink-0 disabled:cursor-not-allowed disabled:opacity-40"
       onClick={async () => {
         try {
           await copyText(value);
           setCopied(true);
-          toast.success(`${label} copied`);
+          toast.success(t('setupSso.copy.copied', { label }));
         } catch {
-          toast.error('Couldn’t copy. Select the text and copy it instead.');
+          toast.error(t('setupSso.copy.failed'));
         }
       }}
     />
@@ -183,8 +184,7 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
 
   const id = typedId ?? idFrom(name);
   const idValid = ID_PATTERN.test(id);
-  const idError =
-    !isNew || !id ? null : !idValid ? 'Use 2–40 lowercase letters, numbers and dashes, starting with a letter.' : takenIds.includes(id) ? 'A provider with this ID already exists.' : null;
+  const idError = !isNew || !id ? null : !idValid ? t('setupSso.form.idInvalid') : takenIds.includes(id) ? t('setupSso.form.idTaken') : null;
   const hasStoredSecret = !!provider?.hasSecret;
   // New users must not get Setup access through single sign-on.
   const roleChoices = roles.filter((r) => !r.permissions.setup);
@@ -192,21 +192,21 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
   const urls = ssoUrls(baseUrl, id || '<id>', type, type === 'saml' ? spEntityId.trim() || null : null);
 
   const problem = !name.trim()
-    ? 'Enter a name.'
+    ? t('setupSso.form.problems.name')
     : !id
-      ? 'Enter an ID.'
+      ? t('setupSso.form.problems.id')
       : idError
-        ? 'Fix the ID.'
+        ? t('setupSso.form.problems.fixId')
         : type === 'oidc' && !issuer.trim()
-          ? 'Enter the issuer URL.'
+          ? t('setupSso.form.problems.issuer')
           : type === 'oidc' && !clientId.trim()
-            ? 'Enter the client ID.'
+            ? t('setupSso.form.problems.clientId')
             : type === 'saml' && !entryPoint.trim()
-              ? 'Enter the single sign-on URL.'
+              ? t('setupSso.form.problems.entryPoint')
               : type === 'saml' && !idpCert.trim()
-                ? 'Paste the signing certificate.'
+                ? t('setupSso.form.problems.cert')
                 : jit && !roleOk
-                  ? 'Choose the default role.'
+                  ? t('setupSso.form.problems.defaultRole')
                   : null;
 
   const save = useMutation({
@@ -238,7 +238,7 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
       return provider ? api.put<SsoProvider>(`/api/sso-providers/${provider.id}`, body) : api.post<SsoProvider>('/api/sso-providers', body);
     },
     onSuccess: async (saved) => {
-      toast.success(isNew ? `${saved.name} added` : `${saved.name} saved`);
+      toast.success(isNew ? t('setupSso.toasts.added', { name: saved.name }) : t('setupSso.toasts.saved', { name: saved.name }));
       onClose();
       await refresh(qc);
     },
@@ -253,14 +253,14 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
     <Modal
       open
       onClose={onClose}
-      title={provider ? `Edit ${provider.name}` : 'New single sign-on provider'}
+      title={provider ? t('setupSso.edit', { name: provider.name }) : t('setupSso.form.newTitle')}
       size="lg"
       footer={
         <>
           {problem && <span className="mr-auto text-xs text-slate-500">{problem}</span>}
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
           <Button variant="primary" type="submit" form={formId} disabled={!!problem} loading={save.isPending}>
-            Save
+            {t('common.save')}
           </Button>
         </>
       }
@@ -278,28 +278,28 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
         </div>
         {isNew ? (
           <fieldset>
-            <legend className="label">Type</legend>
+            <legend className="label">{t('common.type')}</legend>
             <div className="grid gap-2 sm:grid-cols-2">
-              {TYPES.map((t) => (
+              {TYPES.map((option) => (
                 <label
-                  key={t.id}
-                  className={cx('flex cursor-pointer items-start gap-2.5 rounded-lg border p-3', type === t.id ? 'border-indigo-500 bg-indigo-50/50 ring-1 ring-indigo-500' : 'border-slate-200 hover:bg-slate-50')}
+                  key={option.id}
+                  className={cx('flex cursor-pointer items-start gap-2.5 rounded-lg border p-3', type === option.id ? 'border-indigo-500 bg-indigo-50/50 ring-1 ring-indigo-500' : 'border-slate-200 hover:bg-slate-50')}
                 >
                   <input
                     type="radio"
                     name={ids.type}
                     className="mt-0.5 size-4 accent-indigo-600"
-                    checked={type === t.id}
-                    aria-labelledby={`${ids.type}-${t.id}`}
-                    aria-describedby={`${ids.type}-${t.id}-text`}
-                    onChange={() => setType(t.id)}
+                    checked={type === option.id}
+                    aria-labelledby={`${ids.type}-${option.id}`}
+                    aria-describedby={`${ids.type}-${option.id}-text`}
+                    onChange={() => setType(option.id)}
                   />
                   <span>
-                    <span id={`${ids.type}-${t.id}`} className="block text-sm font-medium text-slate-800">
-                      {TYPE_LABELS[t.id]}
+                    <span id={`${ids.type}-${option.id}`} className="block text-sm font-medium text-slate-800">
+                      {t(TYPE_LABELS[option.id])}
                     </span>
-                    <span id={`${ids.type}-${t.id}-text`} className="block text-xs text-slate-500">
-                      {t.text}
+                    <span id={`${ids.type}-${option.id}-text`} className="block text-xs text-slate-500">
+                      {t(option.text)}
                     </span>
                   </span>
                 </label>
@@ -308,16 +308,16 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
           </fieldset>
         ) : (
           <p className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
-            <Badge color={type === 'oidc' ? 'blue' : 'purple'}>{TYPE_LABELS[type]}</Badge>
-            The type of a provider can’t be changed.
+            <Badge color={type === 'oidc' ? 'blue' : 'purple'}>{t(TYPE_LABELS[type])}</Badge>
+            {t('setupSso.form.typeLocked')}
           </p>
         )}
 
         <section className="grid gap-4 sm:grid-cols-2">
-          <FormField label="Name" required htmlFor={ids.name} help={`Shown on the sign-in page as “Sign in with ${name.trim() || '…'}”.`}>
+          <FormField label={t('common.name')} required htmlFor={ids.name} help={t('setupSso.form.nameHelp', { name: name.trim() || '…' })}>
             <input id={ids.name} className="input" value={name} maxLength={80} placeholder="Okta" onChange={(e) => setName(e.target.value)} />
           </FormField>
-          <FormField label="ID" htmlFor={ids.id} error={idError} help={isNew ? 'Part of the addresses below. It can’t be changed later.' : 'The ID of a provider can’t be changed.'}>
+          <FormField label={t('setupSso.fields.id')} htmlFor={ids.id} error={idError} help={isNew ? t('setupSso.form.idHelp') : t('setupSso.form.idLocked')}>
             <input
               id={ids.id}
               className="input font-mono"
@@ -331,37 +331,33 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
             />
           </FormField>
           <div className="sm:col-span-2">
-            <Toggle checked={enabled} onChange={setEnabled} label="Enabled" />
-            <p className="mt-1 text-xs text-slate-500">Turned-off providers aren’t shown on the sign-in page and can’t be used to sign in.</p>
+            <Toggle checked={enabled} onChange={setEnabled} label={t('common.enabled')} />
+            <p className="mt-1 text-xs text-slate-500">{t('setupSso.form.enabledHelp')}</p>
           </div>
         </section>
 
         <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
           <div>
-            <h3 className="text-sm font-semibold text-slate-800">Addresses to register</h3>
-            <p className="text-xs text-slate-500">
-              {type === 'oidc'
-                ? 'Add this redirect URI to the application you register with the identity provider.'
-                : 'Give these to the identity provider, or let it read them from the metadata URL.'}
-            </p>
+            <h3 className="text-sm font-semibold text-slate-800">{t('setupSso.form.addresses.title')}</h3>
+            <p className="text-xs text-slate-500">{type === 'oidc' ? t('setupSso.form.addresses.oidc') : t('setupSso.form.addresses.saml')}</p>
           </div>
           <UrlList rows={urlRows(type, urls)} disabled={!idValid} />
         </section>
 
         {type === 'oidc' ? (
           <section className="space-y-4 rounded-xl border border-slate-200 p-4">
-            <h3 className="text-sm font-semibold text-slate-800">OpenID Connect settings</h3>
+            <h3 className="text-sm font-semibold text-slate-800">{t('setupSso.form.oidc.title')}</h3>
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField label="Issuer URL" required htmlFor={ids.issuer} help="The https:// address of the identity provider, without /.well-known/openid-configuration." className="sm:col-span-2">
+              <FormField label={t('setupSso.fields.issuer')} required htmlFor={ids.issuer} help={t('setupSso.form.oidc.issuerHelp')} className="sm:col-span-2">
                 <input id={ids.issuer} className="input" inputMode="url" spellCheck={false} placeholder="https://example.okta.com" value={issuer} onChange={(e) => setIssuer(e.target.value)} />
               </FormField>
-              <FormField label="Client ID" required htmlFor={ids.clientId}>
+              <FormField label={t('setupSso.fields.clientId')} required htmlFor={ids.clientId}>
                 <input id={ids.clientId} className="input" spellCheck={false} autoComplete="off" value={clientId} onChange={(e) => setClientId(e.target.value)} />
               </FormField>
               <FormField
-                label="Client secret"
+                label={t('setupSso.fields.clientSecret')}
                 htmlFor={ids.secret}
-                help={`${hasStoredSecret ? '' : 'Leave empty for a public client. '}Set TITO_SECRET_KEY on the server to encrypt client secrets in the database.`}
+                help={hasStoredSecret ? t('setupSso.form.oidc.secretHelp') : t('setupSso.form.oidc.secretHelpPublic')}
               >
                 <input
                   id={ids.secret}
@@ -370,7 +366,7 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
                   className="input"
                   value={clientSecret}
                   disabled={removeSecret}
-                  placeholder={hasStoredSecret ? 'Stored — leave blank to keep it' : undefined}
+                  placeholder={hasStoredSecret ? t('setupSso.form.oidc.secretStored') : undefined}
                   onChange={(e) => setClientSecret(e.target.value)}
                 />
               </FormField>
@@ -385,17 +381,17 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
                       if (e.target.checked) setClientSecret('');
                     }}
                   />
-                  Remove stored secret
+                  {t('setupSso.form.oidc.removeSecret')}
                 </label>
               )}
-              <FormField label="Scopes" htmlFor={ids.scopes} help="Separated by spaces. openid is always included.">
+              <FormField label={t('setupSso.fields.scopes')} htmlFor={ids.scopes} help={t('setupSso.form.oidc.scopesHelp')}>
                 <input id={ids.scopes} className="input" spellCheck={false} value={scopes} placeholder={DEFAULT_SCOPES} onChange={(e) => setScopes(e.target.value)} />
               </FormField>
-              <FormField label="Token endpoint authentication" htmlFor={ids.tokenAuth} help="How titoForce sends the client secret to the identity provider.">
+              <FormField label={t('setupSso.fields.tokenAuth')} htmlFor={ids.tokenAuth} help={t('setupSso.form.oidc.tokenAuthHelp')}>
                 <select id={ids.tokenAuth} className="input" value={tokenAuthMethod} onChange={(e) => setTokenAuthMethod(e.target.value as TokenAuthMethod)}>
                   {TOKEN_AUTH.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.label}
+                      {t(m.label)}
                     </option>
                   ))}
                 </select>
@@ -404,15 +400,15 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
           </section>
         ) : (
           <section className="space-y-4 rounded-xl border border-slate-200 p-4">
-            <h3 className="text-sm font-semibold text-slate-800">SAML 2.0 settings</h3>
+            <h3 className="text-sm font-semibold text-slate-800">{t('setupSso.form.saml.title')}</h3>
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField label="Single sign-on URL" required htmlFor={ids.entryPoint} help="The https:// address that receives sign-in requests (HTTP-Redirect binding)." className="sm:col-span-2">
+              <FormField label={t('setupSso.fields.entryPoint')} required htmlFor={ids.entryPoint} help={t('setupSso.form.saml.entryPointHelp')} className="sm:col-span-2">
                 <input id={ids.entryPoint} className="input" inputMode="url" spellCheck={false} placeholder="https://idp.example.com/saml/sso" value={entryPoint} onChange={(e) => setEntryPoint(e.target.value)} />
               </FormField>
-              <FormField label="Identity provider issuer" htmlFor={ids.idpIssuer} help="The identity provider’s entity ID. Leave empty to skip the issuer check." className="sm:col-span-2">
+              <FormField label={t('setupSso.fields.idpIssuer')} htmlFor={ids.idpIssuer} help={t('setupSso.form.saml.idpIssuerHelp')} className="sm:col-span-2">
                 <input id={ids.idpIssuer} className="input" spellCheck={false} value={idpIssuer} onChange={(e) => setIdpIssuer(e.target.value)} />
               </FormField>
-              <FormField label="Signing certificate" required htmlFor={ids.cert} help="The identity provider’s signing certificate in PEM format." className="sm:col-span-2">
+              <FormField label={t('setupSso.fields.cert')} required htmlFor={ids.cert} help={t('setupSso.form.saml.certHelp')} className="sm:col-span-2">
                 <textarea
                   id={ids.cert}
                   className="input font-mono text-xs"
@@ -423,7 +419,7 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
                   onChange={(e) => setIdpCert(e.target.value)}
                 />
               </FormField>
-              <FormField label="Service provider entity ID" htmlFor={ids.spEntityId} help="Leave empty to use the metadata URL." className="sm:col-span-2">
+              <FormField label={t('setupSso.fields.spEntityId')} htmlFor={ids.spEntityId} help={t('setupSso.form.saml.spEntityIdHelp')} className="sm:col-span-2">
                 <input
                   id={ids.spEntityId}
                   className="input"
@@ -433,10 +429,10 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
                   onChange={(e) => setSpEntityId(e.target.value)}
                 />
               </FormField>
-              <FormField label="Email attribute" htmlFor={ids.emailAttr} help="Leave empty when the NameID is the email address.">
+              <FormField label={t('setupSso.fields.emailAttribute')} htmlFor={ids.emailAttr} help={t('setupSso.form.saml.emailAttributeHelp')}>
                 <input id={ids.emailAttr} className="input" spellCheck={false} value={emailAttribute} onChange={(e) => setEmailAttribute(e.target.value)} />
               </FormField>
-              <FormField label="Name attribute" htmlFor={ids.nameAttr} help="Leave empty to use a common one, such as displayName.">
+              <FormField label={t('setupSso.fields.nameAttribute')} htmlFor={ids.nameAttr} help={t('setupSso.form.saml.nameAttributeHelp')}>
                 <input id={ids.nameAttr} className="input" spellCheck={false} value={nameAttribute} onChange={(e) => setNameAttribute(e.target.value)} />
               </FormField>
             </div>
@@ -444,19 +440,15 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
         )}
 
         <section className="space-y-4 rounded-xl border border-slate-200 p-4">
-          <h3 className="text-sm font-semibold text-slate-800">Who can sign in</h3>
+          <h3 className="text-sm font-semibold text-slate-800">{t('setupSso.form.access.title')}</h3>
           <div>
-            <Toggle checked={jit} onChange={setJit} label="Create users on first sign-in" />
-            <p className="mt-1 text-xs text-slate-500">
-              {jit
-                ? 'People whose email address doesn’t match a user yet get a new user with the default role.'
-                : 'Only existing, active users can sign in. Their email address must match the one from the identity provider.'}
-            </p>
+            <Toggle checked={jit} onChange={setJit} label={t('setupSso.form.access.jit')} />
+            <p className="mt-1 text-xs text-slate-500">{jit ? t('setupSso.form.access.jitOn') : t('setupSso.form.access.jitOff')}</p>
           </div>
           {jit && (
-            <FormField label="Default role" required htmlFor={ids.role} help="The role new users get. Roles with Setup access can’t be used." className="sm:w-80">
+            <FormField label={t('setupSso.fields.defaultRole')} required htmlFor={ids.role} help={t('setupSso.form.access.defaultRoleHelp')} className="sm:w-80">
               <select id={ids.role} className="input" value={roleOk ? defaultRole : ''} onChange={(e) => setDefaultRole(e.target.value)}>
-                {!roleOk && <option value="">Choose a role…</option>}
+                {!roleOk && <option value="">{t('setupSso.form.access.chooseRole')}</option>}
                 {roleChoices.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
@@ -465,7 +457,7 @@ function ProviderForm({ provider, baseUrl, roles, takenIds, onClose }: { provide
               </select>
             </FormField>
           )}
-          <FormField label="Allowed email domains" htmlFor={ids.domains} help="One per line or separated by commas. Leave empty to allow any domain.">
+          <FormField label={t('setupSso.fields.allowedDomains')} htmlFor={ids.domains} help={t('setupSso.form.access.allowedDomainsHelp')}>
             <textarea id={ids.domains} className="input font-mono" rows={3} spellCheck={false} placeholder="example.com" value={domains} onChange={(e) => setDomains(e.target.value)} />
           </FormField>
         </section>
@@ -499,47 +491,47 @@ function ProviderCard({
           <h2 id={headingId} className="text-sm font-semibold text-slate-900">
             {p.name}
           </h2>
-          <Badge color={p.type === 'oidc' ? 'blue' : 'purple'}>{TYPE_LABELS[p.type]}</Badge>
-          {!p.enabled && <Badge color="gray">Disabled</Badge>}
+          <Badge color={p.type === 'oidc' ? 'blue' : 'purple'}>{t(TYPE_LABELS[p.type])}</Badge>
+          {!p.enabled && <Badge color="gray">{t('common.disabled')}</Badge>}
         </div>
         <div className="flex items-center gap-1">
-          <InlineToggle checked={p.enabled} label={`${p.name} enabled`} disabled={busy} onChange={onToggle} />
-          <IconButton icon={Pencil} label={`Edit ${p.name}`} onClick={onEdit} />
-          <IconButton icon={Trash} label={`Delete ${p.name}`} className="hover:text-rose-600" disabled={busy} onClick={onDelete} />
+          <InlineToggle checked={p.enabled} label={t('setupSso.card.enabledLabel', { name: p.name })} disabled={busy} onChange={onToggle} />
+          <IconButton icon={Pencil} label={t('setupSso.edit', { name: p.name })} onClick={onEdit} />
+          <IconButton icon={Trash} label={t('setupSso.delete', { name: p.name })} className="hover:text-rose-600" disabled={busy} onClick={onDelete} />
         </div>
       </header>
       <div className="grid gap-6 p-4 md:grid-cols-2">
         <div>
-          <h3 className="mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase">Register with the identity provider</h3>
+          <h3 className="mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase">{t('setupSso.card.register')}</h3>
           <UrlList rows={urlRows(p.type, p.urls)} />
         </div>
         <dl className="grid content-start gap-3 sm:grid-cols-2">
-          <KeyValue label="ID">
+          <KeyValue label={t('setupSso.fields.id')}>
             <code className="font-mono text-xs">{p.id}</code>
           </KeyValue>
           {oidc && (
             <>
-              <KeyValue label="Issuer URL">
+              <KeyValue label={t('setupSso.fields.issuer')}>
                 <span className="break-all">{oidc.issuer}</span>
               </KeyValue>
-              <KeyValue label="Client ID">
+              <KeyValue label={t('setupSso.fields.clientId')}>
                 <span className="break-all">{oidc.clientId}</span>
               </KeyValue>
-              <KeyValue label="Client secret">{p.hasSecret ? 'Stored' : 'None'}</KeyValue>
+              <KeyValue label={t('setupSso.fields.clientSecret')}>{p.hasSecret ? t('setupSso.card.secretStored') : t('setupSso.card.secretNone')}</KeyValue>
             </>
           )}
           {saml && (
             <>
-              <KeyValue label="Single sign-on URL">
+              <KeyValue label={t('setupSso.fields.entryPoint')}>
                 <span className="break-all">{saml.entryPoint}</span>
               </KeyValue>
-              <KeyValue label="Identity provider issuer">
-                <span className="break-all">{saml.idpIssuer ?? 'Not checked'}</span>
+              <KeyValue label={t('setupSso.fields.idpIssuer')}>
+                <span className="break-all">{saml.idpIssuer ?? t('setupSso.card.issuerNotChecked')}</span>
               </KeyValue>
             </>
           )}
-          <KeyValue label="New users">{p.jit ? `Creates users with role ${roleName(p.defaultRole)}` : 'Only existing users can sign in'}</KeyValue>
-          <KeyValue label="Allowed email domains">{p.allowedDomains.length ? p.allowedDomains.join(', ') : 'Any domain'}</KeyValue>
+          <KeyValue label={t('setupSso.card.newUsers')}>{p.jit ? t('setupSso.card.createsUsers', { role: roleName(p.defaultRole) }) : t('setupSso.card.existingOnly')}</KeyValue>
+          <KeyValue label={t('setupSso.fields.allowedDomains')}>{p.allowedDomains.length ? p.allowedDomains.join(', ') : t('setupSso.card.anyDomain')}</KeyValue>
         </dl>
       </div>
     </section>
@@ -555,21 +547,21 @@ export default function Sso() {
   const [editing, setEditing] = useState<SsoProvider | 'new' | null>(null);
   const providers = list.data?.providers ?? [];
   const ready = !!list.data && !!roles.data;
-  const roleName = (id: string | null) => roles.data?.find((r) => r.id === id)?.name ?? id ?? 'none';
+  const roleName = (id: string | null) => roles.data?.find((r) => r.id === id)?.name ?? id ?? t('setupSso.card.noRole');
 
   const toggle = useMutation({
     mutationFn: ({ p, enabled }: { p: SsoProvider; enabled: boolean }) => api.put<SsoProvider>(`/api/sso-providers/${p.id}`, { ...inputOf(p), enabled }),
     onMutate: ({ p, enabled }) => {
       qc.setQueryData<SsoProviderList>(['sso-providers'], (old) => old && { ...old, providers: old.providers.map((x) => (x.id === p.id ? { ...x, enabled } : x)) });
     },
-    onSuccess: (_r, { p, enabled }) => toast.success(`${p.name} ${enabled ? 'enabled' : 'disabled'}`),
+    onSuccess: (_r, { p, enabled }) => toast.success(t(enabled ? 'setupSso.toasts.enabled' : 'setupSso.toasts.disabled', { name: p.name })),
     onError: (e) => toast.error(errorMessage(e)),
     onSettled: () => refresh(qc),
   });
   const remove = useMutation({
     mutationFn: (p: SsoProvider) => api.del(`/api/sso-providers/${p.id}`),
     onSuccess: async (_r, p) => {
-      toast.success(`${p.name} deleted`);
+      toast.success(t('setupSso.toasts.deleted', { name: p.name }));
       await refresh(qc);
     },
     onError: (e) => toast.error(errorMessage(e)),
@@ -583,17 +575,7 @@ export default function Sso() {
 
   return (
     <div className="mx-auto max-w-5xl p-6">
-      <PageHeader
-        title="Single Sign-On"
-        subtitle={
-          <p className="max-w-3xl">
-            Let people sign in with your identity provider, using OpenID Connect or SAML 2.0. On the sign-in page they click “Sign in with” and the provider’s name. The verified email address from
-            the identity provider must match an active user, unless the provider creates users on first sign-in. The identity provider handles multi-factor authentication for these sign-ins.
-            Single logout isn’t supported.
-          </p>
-        }
-        actions={newButton('New provider')}
-      />
+      <PageHeader title={t('setupSso.title')} subtitle={<p className="max-w-3xl">{t('setupSso.subtitle')}</p>} actions={newButton(t('setupSso.newProvider'))} />
       <ErrorBanner error={roles.error} className="mb-4" />
       {list.isLoading ? (
         <div className="card">
@@ -605,15 +587,12 @@ export default function Sso() {
         <>
           <p className="mb-4 flex items-start gap-1.5 text-xs text-slate-500">
             <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span>
-              Provider addresses start with <code className="font-mono text-slate-700">{list.data.baseUrl}</code>. If people or the identity provider reach titoForce at another address, set
-              TITO_PUBLIC_URL on the server.
-            </span>
+            <span>{tx('setupSso.baseUrlHint', { baseUrl: <code className="font-mono text-slate-700">{list.data.baseUrl}</code> })}</span>
           </p>
           {providers.length === 0 ? (
             <div className="card">
-              <EmptyState icon={KeyRound} title="No single sign-on providers yet" action={newButton('Add your first provider')}>
-                Connect an identity provider such as Okta, Microsoft Entra ID or Google Workspace.
+              <EmptyState icon={KeyRound} title={t('setupSso.empty.title')} action={newButton(t('setupSso.empty.action'))}>
+                {t('setupSso.empty.text')}
               </EmptyState>
             </div>
           ) : (
@@ -628,9 +607,9 @@ export default function Sso() {
                   onEdit={() => setEditing(p)}
                   onDelete={async () => {
                     const ok = await confirm({
-                      title: `Delete ${p.name}?`,
-                      message: `People can no longer sign in with ${p.name}. Their users are kept, but people without a password can’t sign in until they get one.`,
-                      confirmLabel: 'Delete provider',
+                      title: t('setupSso.deleteDialog.title', { name: p.name }),
+                      message: t('setupSso.deleteDialog.message', { name: p.name }),
+                      confirmLabel: t('setupSso.deleteDialog.confirm'),
                       danger: true,
                     });
                     if (ok) remove.mutate(p);

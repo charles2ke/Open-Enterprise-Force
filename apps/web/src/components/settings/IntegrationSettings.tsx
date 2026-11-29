@@ -4,9 +4,10 @@ import { CalendarDays, CalendarSync, CircleAlert, Ellipsis, Inbox, type LucideIc
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { api, errorMessage } from '../../api.ts';
-import { formatDateTime, plural, relativeTime } from '../../lib/format.ts';
+import { type MessageKey, t, tx } from '../../i18n/index.ts';
+import { formatDateTime, relativeTime } from '../../lib/format.ts';
 import { invalidateRecordData, useAuth, usePermissions } from '../../lib/hooks.ts';
-import { invalidateIntegrations, PROVIDER_LABEL, useConnectedAccounts, useIntegrationStatus } from '../../lib/integrations.ts';
+import { invalidateIntegrations, providerLabel, useConnectedAccounts, useIntegrationStatus } from '../../lib/integrations.ts';
 import { useConfirm, useToast } from '../feedback.tsx';
 import { Badge, Button, Card, CopyField, cx, ErrorBanner, FormField, IconButton, Loading, MenuItem, Modal, Popover, Toggle } from '../ui.tsx';
 
@@ -17,17 +18,21 @@ const MARK: Record<IntegrationProvider, { icon: LucideIcon; className: string }>
   ics: { icon: CalendarDays, className: 'bg-violet-50 text-violet-600' },
 };
 
-const UNMATCHED: { value: UnmatchedMailAction; label: string; object?: string }[] = [
-  { value: 'ignore', label: 'Ignore them' },
-  { value: 'lead', label: 'Create a lead', object: 'lead' },
-  { value: 'case', label: 'Open a case', object: 'case' },
+const UNMATCHED: { value: UnmatchedMailAction; label: MessageKey; object?: string }[] = [
+  { value: 'ignore', label: 'integrationSettings.unmatched.ignore' },
+  { value: 'lead', label: 'integrationSettings.unmatched.lead', object: 'lead' },
+  { value: 'case', label: 'integrationSettings.unmatched.case', object: 'case' },
 ];
 
-function syncSummary(r: SyncResult): string {
-  const parts: string[] = [];
-  if (r.mail) parts.push(`${plural(r.mail.logged, 'email')} logged`);
-  if (r.calendar) parts.push(`${plural(r.calendar.imported, 'meeting')} imported${r.calendar.updated ? `, ${r.calendar.updated.toLocaleString()} updated` : ''}`);
-  return parts.length ? parts.join(', ') : 'nothing to sync';
+function syncSummary({ mail, calendar }: SyncResult): string {
+  const emails = mail ? t('integrationSettings.sync.emails', { count: mail.logged }) : null;
+  let meetings: string | null = null;
+  if (calendar) {
+    meetings = t('integrationSettings.sync.meetings', { count: calendar.imported });
+    if (calendar.updated) meetings = t('integrationSettings.sync.meetingsUpdated', { meetings, count: calendar.updated });
+  }
+  if (emails && meetings) return t('integrationSettings.sync.both', { emails, meetings });
+  return emails ?? meetings ?? t('integrationSettings.sync.nothing');
 }
 
 /** Shows the outcome of a Google or Microsoft sign-in, which returns to Settings with ?connected= or ?integrationError=. */
@@ -45,7 +50,7 @@ export function OAuthReturnNotice() {
     if (handled.current === key) return;
     handled.current = key;
     if (connected) {
-      toast.success(`${connected} is connected`);
+      toast.success(t('integrationSettings.connected', { account: connected }));
       void invalidateIntegrations(qc);
     }
     if (failure) setError(failure);
@@ -59,9 +64,9 @@ export function OAuthReturnNotice() {
     <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
       <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
       <p className="min-w-0 flex-1">
-        <span className="font-medium">The account was not connected.</span> {error}
+        <span className="font-medium">{t('integrationSettings.notConnected')}</span> {error}
       </p>
-      <IconButton icon={X} label="Dismiss" className="-my-1.5 size-7 text-rose-500 hover:bg-rose-100" onClick={() => setError(null)} />
+      <IconButton icon={X} label={t('common.dismiss')} className="-my-1.5 size-7 text-rose-500 hover:bg-rose-100" onClick={() => setError(null)} />
     </div>
   );
 }
@@ -73,18 +78,11 @@ function SendingMode() {
   if (!email) return null;
   return (
     <p className="text-sm text-slate-600">
-      {email.mode === 'account' ? (
-        <>
-          Email you send from titoForce goes out from <span className="font-medium text-slate-900">{email.from}</span>.
-        </>
-      ) : email.mode === 'relay' ? (
-        <>
-          Email you send from titoForce goes out from <span className="font-medium text-slate-900">{email.from}</span> on your behalf, with replies going to {user.email}.
-          Connect your mailbox to send as yourself.
-        </>
-      ) : (
-        <>Connect your mailbox to send email from titoForce. Until then, you can log emails you send elsewhere.</>
-      )}
+      {email.mode === 'account'
+        ? tx('integrationSettings.sending.account', { from: <span className="font-medium text-slate-900">{email.from}</span> })
+        : email.mode === 'relay'
+          ? tx('integrationSettings.sending.relay', { from: <span className="font-medium text-slate-900">{email.from}</span>, replyTo: user.email })
+          : t('integrationSettings.sending.log')}
     </p>
   );
 }
@@ -106,7 +104,7 @@ function AccountRow({ account, sending, onEdit, onReconnect }: { account: Connec
     mutationFn: () => api.post<SyncResponse>(`${url}/sync`),
     onSuccess: ({ result }) => {
       if (result.error) toast.error(result.error);
-      else toast.success(`${account.label}: ${syncSummary(result)}`);
+      else toast.success(t('integrationSettings.sync.done', { account: account.label, summary: syncSummary(result) }));
       return invalidateRecordData(qc);
     },
     onError: (err) => toast.error(errorMessage(err)),
@@ -114,15 +112,15 @@ function AccountRow({ account, sending, onEdit, onReconnect }: { account: Connec
   });
   const remove = useMutation({
     mutationFn: () => api.del(url),
-    onSuccess: () => toast.success(`${account.label} disconnected`),
+    onSuccess: () => toast.success(t('integrationSettings.account.disconnected', { account: account.label })),
     onError: (err) => toast.error(errorMessage(err)),
     onSettled: () => invalidateIntegrations(qc),
   });
   const disconnect = async () => {
     const ok = await confirm({
-      title: `Disconnect ${account.label}?`,
-      message: 'titoForce stops syncing this account and deletes its stored credentials. Emails and meetings already logged stay on their records.',
-      confirmLabel: 'Disconnect',
+      title: t('integrationSettings.account.disconnectTitle', { account: account.label }),
+      message: t('integrationSettings.account.disconnectMessage'),
+      confirmLabel: t('integrationSettings.account.disconnect'),
       danger: true,
     });
     if (ok) remove.mutate();
@@ -140,37 +138,47 @@ function AccountRow({ account, sending, onEdit, onReconnect }: { account: Connec
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="truncate text-sm font-medium text-slate-900">{account.label}</span>
           {busy ? (
-            <Badge color="blue">Syncing…</Badge>
+            <Badge color="blue">{t('integrationSettings.account.status.syncing')}</Badge>
           ) : account.status === 'error' ? (
-            <Badge color="red">Needs attention</Badge>
+            <Badge color="red">{t('integrationSettings.account.status.needsAttention')}</Badge>
           ) : account.lastError ? (
-            <Badge color="yellow">Last sync failed</Badge>
+            <Badge color="yellow">{t('integrationSettings.account.status.lastSyncFailed')}</Badge>
           ) : !account.lastSyncAt ? (
-            <Badge color="gray">Waiting to sync</Badge>
+            <Badge color="gray">{t('integrationSettings.account.status.waiting')}</Badge>
           ) : null}
-          {sending && <Badge color="green">Sends your email</Badge>}
+          {sending && <Badge color="green">{t('integrationSettings.account.status.sending')}</Badge>}
         </div>
         <p className="truncate text-xs text-slate-500">
-          {PROVIDER_LABEL[account.provider]}
+          {providerLabel(account.provider)}
           {detail && ` · ${detail}`}
           {account.lastSyncAt && (
             <>
               {' '}
-              · Synced <span title={formatDateTime(account.lastSyncAt)}>{relativeTime(account.lastSyncAt)}</span>
+              · {tx('integrationSettings.account.synced', { time: <span title={formatDateTime(account.lastSyncAt)}>{relativeTime(account.lastSyncAt)}</span> })}
             </>
           )}
         </p>
         {account.lastError && <p className="text-xs break-words text-rose-700">{account.lastError}</p>}
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-0.5">
           {account.capabilities.syncEmail && (
-            <Toggle checked={account.settings.syncEmail} disabled={update.isPending} onChange={(v) => update.mutate({ syncEmail: v })} label="Log emails" />
+            <Toggle
+              checked={account.settings.syncEmail}
+              disabled={update.isPending}
+              onChange={(v) => update.mutate({ syncEmail: v })}
+              label={t('integrationSettings.account.logEmails')}
+            />
           )}
           {account.capabilities.calendar && (
-            <Toggle checked={account.settings.syncCalendar} disabled={update.isPending} onChange={(v) => update.mutate({ syncCalendar: v })} label="Import meetings" />
+            <Toggle
+              checked={account.settings.syncCalendar}
+              disabled={update.isPending}
+              onChange={(v) => update.mutate({ syncCalendar: v })}
+              label={t('integrationSettings.account.importMeetings')}
+            />
           )}
           {account.capabilities.syncEmail && account.settings.syncEmail && (
             <label className="flex items-center gap-2 text-sm text-slate-700">
-              Mail from unknown senders
+              {t('integrationSettings.unmatched.label')}
               <select
                 className="input h-8 w-auto py-0 text-sm"
                 value={account.settings.unmatched}
@@ -179,7 +187,7 @@ function AccountRow({ account, sending, onEdit, onReconnect }: { account: Connec
               >
                 {options.map((o) => (
                   <option key={o.value} value={o.value}>
-                    {o.label}
+                    {t(o.label)}
                   </option>
                 ))}
               </select>
@@ -190,14 +198,27 @@ function AccountRow({ account, sending, onEdit, onReconnect }: { account: Connec
       <div className="flex items-center gap-1">
         {oauth && account.status === 'error' ? (
           <Button size="sm" variant="primary" onClick={onReconnect}>
-            Reconnect
+            {t('integrationSettings.account.reconnect')}
           </Button>
         ) : (
-          <Button size="sm" icon={RefreshCw} loading={sync.isPending} disabled={account.syncing} onClick={() => sync.mutate()} aria-label={`Sync ${account.label} now`}>
-            Sync now
+          <Button
+            size="sm"
+            icon={RefreshCw}
+            loading={sync.isPending}
+            disabled={account.syncing}
+            onClick={() => sync.mutate()}
+            aria-label={t('integrationSettings.account.syncNowLabel', { account: account.label })}
+          >
+            {t('integrationSettings.account.syncNow')}
           </Button>
         )}
-        <Popover align="right" className="w-48" trigger={({ toggle, open }) => <IconButton icon={Ellipsis} label={`More actions for ${account.label}`} aria-expanded={open} onClick={toggle} />}>
+        <Popover
+          align="right"
+          className="w-48"
+          trigger={({ toggle, open }) => (
+            <IconButton icon={Ellipsis} label={t('integrationSettings.account.more', { account: account.label })} aria-expanded={open} onClick={toggle} />
+          )}
+        >
           {(close) => (
             <div className="py-1">
               {account.provider === 'imap' && (
@@ -208,7 +229,7 @@ function AccountRow({ account, sending, onEdit, onReconnect }: { account: Connec
                     onEdit();
                   }}
                 >
-                  Edit settings
+                  {t('integrationSettings.account.editSettings')}
                 </MenuItem>
               )}
               {oauth && (
@@ -219,7 +240,7 @@ function AccountRow({ account, sending, onEdit, onReconnect }: { account: Connec
                     onReconnect();
                   }}
                 >
-                  Sign in again
+                  {t('integrationSettings.account.signInAgain')}
                 </MenuItem>
               )}
               <MenuItem
@@ -230,7 +251,7 @@ function AccountRow({ account, sending, onEdit, onReconnect }: { account: Connec
                   void disconnect();
                 }}
               >
-                Disconnect
+                {t('integrationSettings.account.disconnect')}
               </MenuItem>
             </div>
           )}
@@ -297,7 +318,7 @@ function ImapModal({ account, onClose }: { account?: ConnectedAccountDTO; onClos
     },
     onSuccess: async (a) => {
       await invalidateIntegrations(qc);
-      toast.success(account ? `${a.label} updated` : `${a.label} is connected`);
+      toast.success(account ? t('integrationSettings.imap.updated', { account: a.label }) : t('integrationSettings.connected', { account: a.label }));
       onClose();
     },
   });
@@ -310,59 +331,87 @@ function ImapModal({ account, onClose }: { account?: ConnectedAccountDTO; onClos
     <Modal
       open
       onClose={onClose}
-      title={account ? `Edit ${account.label}` : 'Connect a mailbox'}
+      title={account ? t('integrationSettings.imap.editTitle', { account: account.label }) : t('integrationSettings.imap.title')}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
           <Button variant="primary" type="submit" form="imap-form" loading={save.isPending}>
-            {account ? 'Save' : 'Connect'}
+            {account ? t('common.save') : t('integrationSettings.imap.connect')}
           </Button>
         </>
       }
     >
-      <form id="imap-form" onSubmit={submit} className="space-y-4" aria-label="Mailbox settings">
-        <p className="text-sm text-slate-600">
-          Works with any mailbox that offers IMAP. titoForce signs in to the servers before saving. Many providers, such as Gmail, iCloud and Yahoo, need an app password
-          rather than your usual password.
-        </p>
+      <form id="imap-form" onSubmit={submit} className="space-y-4" aria-label={t('integrationSettings.imap.form')}>
+        <p className="text-sm text-slate-600">{t('integrationSettings.imap.intro')}</p>
         <ErrorBanner error={save.error} />
         <div className="grid gap-4 sm:grid-cols-2">
-          <FormField label="Email address" htmlFor="imap-address" required>
+          <FormField label={t('integrationSettings.imap.address')} htmlFor="imap-address" required>
             <input id="imap-address" className="input" type="email" autoComplete="email" required value={address} onChange={(e) => setAddress(e.target.value)} onBlur={guessServers} />
           </FormField>
-          <FormField label="Password" htmlFor="imap-password" required={!account} help={account ? 'Leave empty to keep the saved password.' : undefined}>
+          <FormField label={t('common.password')} htmlFor="imap-password" required={!account} help={account ? t('integrationSettings.imap.keepPassword') : undefined}>
             <input id="imap-password" className="input" type="password" autoComplete="off" required={!account} value={password} onChange={(e) => setPassword(e.target.value)} />
           </FormField>
         </div>
-        <FormField label="Username" htmlFor="imap-username" help="Only if it differs from the email address.">
+        <FormField label={t('integrationSettings.imap.username')} htmlFor="imap-username" help={t('integrationSettings.imap.usernameHelp')}>
           <input id="imap-username" className="input" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />
         </FormField>
         <fieldset className="space-y-2">
-          <legend className="label">Incoming mail (IMAP)</legend>
+          <legend className="label">{t('integrationSettings.imap.incoming')}</legend>
           <div className="flex flex-wrap items-center gap-2">
-            <input className="input min-w-0 flex-1" aria-label="IMAP server" placeholder="imap.example.com" required value={imapHost} onChange={(e) => setImapHost(e.target.value)} />
-            <input className="input w-20" aria-label="IMAP port" type="number" min={1} max={65535} required value={imapPort} onChange={(e) => setImapPort(e.target.value)} />
+            <input
+              className="input min-w-0 flex-1"
+              aria-label={t('integrationSettings.imap.imapServer')}
+              placeholder="imap.example.com"
+              required
+              value={imapHost}
+              onChange={(e) => setImapHost(e.target.value)}
+            />
+            <input
+              className="input w-20"
+              aria-label={t('integrationSettings.imap.imapPort')}
+              type="number"
+              min={1}
+              max={65535}
+              required
+              value={imapPort}
+              onChange={(e) => setImapPort(e.target.value)}
+            />
             <Toggle checked={imapSecure} onChange={setImapSecure} label="SSL/TLS" />
           </div>
         </fieldset>
         <fieldset className="space-y-2">
-          <legend className="label">Outgoing mail (SMTP)</legend>
+          <legend className="label">{t('integrationSettings.imap.outgoing')}</legend>
           <div className="flex flex-wrap items-center gap-2">
-            <input className="input min-w-0 flex-1" aria-label="SMTP server" placeholder="smtp.example.com" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} />
-            <input className="input w-20" aria-label="SMTP port" type="number" min={1} max={65535} required={!!smtpHost.trim()} value={smtpPort} onChange={(e) => setSmtpPort(e.target.value)} />
+            <input
+              className="input min-w-0 flex-1"
+              aria-label={t('integrationSettings.imap.smtpServer')}
+              placeholder="smtp.example.com"
+              value={smtpHost}
+              onChange={(e) => setSmtpHost(e.target.value)}
+            />
+            <input
+              className="input w-20"
+              aria-label={t('integrationSettings.imap.smtpPort')}
+              type="number"
+              min={1}
+              max={65535}
+              required={!!smtpHost.trim()}
+              value={smtpPort}
+              onChange={(e) => setSmtpPort(e.target.value)}
+            />
             <Toggle checked={smtpSecure} onChange={setSmtpSecure} label="SSL/TLS" />
           </div>
-          <p className="text-xs text-slate-500">To send email from this mailbox; leave it empty to only log mail. Without SSL/TLS (usually port 587), the connection is upgraded with STARTTLS.</p>
+          <p className="text-xs text-slate-500">{t('integrationSettings.imap.smtpHelp')}</p>
         </fieldset>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-100 pt-4">
-          <Toggle checked={syncEmail} onChange={setSyncEmail} label="Log emails with my contacts" />
+          <Toggle checked={syncEmail} onChange={setSyncEmail} label={t('integrationSettings.imap.logEmails')} />
           {syncEmail && (
             <label className="flex items-center gap-2 text-sm text-slate-700">
-              Mail from unknown senders
+              {t('integrationSettings.unmatched.label')}
               <select className="input h-8 w-auto py-0 text-sm" value={unmatched} onChange={(e) => setUnmatched(e.target.value as UnmatchedMailAction)}>
                 {UNMATCHED.filter((o) => !o.object || o.value === unmatched || perms.canCreate(o.object)).map((o) => (
                   <option key={o.value} value={o.value}>
-                    {o.label}
+                    {t(o.label)}
                   </option>
                 ))}
               </select>
@@ -383,7 +432,7 @@ function IcsModal({ onClose }: { onClose: () => void }) {
     mutationFn: () => api.post<ConnectedAccountDTO>('/api/integrations/ics', { url: url.trim(), label: label.trim() || null }),
     onSuccess: async (a) => {
       await invalidateIntegrations(qc);
-      toast.success(`Subscribed to ${a.label}`);
+      toast.success(t('integrationSettings.ics.subscribed', { account: a.label }));
       onClose();
     },
   });
@@ -395,26 +444,32 @@ function IcsModal({ onClose }: { onClose: () => void }) {
     <Modal
       open
       onClose={onClose}
-      title="Subscribe to a calendar"
+      title={t('integrationSettings.ics.title')}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t('common.cancel')}</Button>
           <Button variant="primary" type="submit" form="ics-form" loading={save.isPending}>
-            Subscribe
+            {t('integrationSettings.ics.subscribe')}
           </Button>
         </>
       }
     >
-      <form id="ics-form" onSubmit={submit} className="space-y-4" aria-label="Calendar subscription">
-        <p className="text-sm text-slate-600">
-          Paste the secret iCal address of a calendar: in Google Calendar, it is under Settings › your calendar › Integrate calendar; in Outlook, under Settings › Calendar ›
-          Shared calendars › Publish a calendar. titoForce reads it regularly and adds meetings with your contacts to their timelines. It cannot add events to it.
-        </p>
+      <form id="ics-form" onSubmit={submit} className="space-y-4" aria-label={t('integrationSettings.ics.form')}>
+        <p className="text-sm text-slate-600">{t('integrationSettings.ics.intro')}</p>
         <ErrorBanner error={save.error} />
-        <FormField label="Calendar address" htmlFor="ics-url" required>
-          <input id="ics-url" className="input" type="text" inputMode="url" required placeholder="https://… or webcal://…" value={url} onChange={(e) => setUrl(e.target.value)} />
+        <FormField label={t('integrationSettings.ics.url')} htmlFor="ics-url" required>
+          <input
+            id="ics-url"
+            className="input"
+            type="text"
+            inputMode="url"
+            required
+            placeholder={t('integrationSettings.ics.urlPlaceholder')}
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+          />
         </FormField>
-        <FormField label="Name" htmlFor="ics-label" help="Optional, e.g. “Work calendar”. Defaults to the website the calendar comes from.">
+        <FormField label={t('common.name')} htmlFor="ics-label" help={t('integrationSettings.ics.nameHelp')}>
           <input id="ics-label" className="input" maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} />
         </FormField>
       </form>
@@ -442,7 +497,7 @@ export function ConnectedAccountsCard() {
       title={
         <span className="flex items-center gap-2">
           <Plug className="size-4 text-slate-400" aria-hidden />
-          Email and calendar
+          {t('integrationSettings.accounts.title')}
         </span>
       }
     >
@@ -452,7 +507,7 @@ export function ConnectedAccountsCard() {
         {accounts.isLoading ? (
           <Loading />
         ) : list.length > 0 ? (
-          <ul className="divide-y divide-slate-100 border-y border-slate-100" aria-label="Connected accounts">
+          <ul className="divide-y divide-slate-100 border-y border-slate-100" aria-label={t('integrationSettings.accounts.list')}>
             {list.map((a) => (
               <AccountRow
                 key={a.id}
@@ -464,26 +519,23 @@ export function ConnectedAccountsCard() {
             ))}
           </ul>
         ) : null}
-        <p className="text-xs text-slate-500">
-          titoForce logs emails with your contacts, leads and accounts on their timelines, and imports meetings with them from your calendars
-          {interval ? `, checking every ${plural(interval, 'minute')}` : ''}. A new mailbox is read from two weeks back; calendars from a month back to three months ahead.
-        </p>
+        <p className="text-xs text-slate-500">{interval ? t('integrationSettings.accounts.helpInterval', { count: interval }) : t('integrationSettings.accounts.help')}</p>
         <div className="flex flex-wrap gap-2">
           {oauth?.google && (
             <Button icon={Mail} loading={start.isPending && start.variables === 'google'} onClick={() => start.mutate('google')}>
-              Connect Google
+              {t('integrationSettings.accounts.connectGoogle')}
             </Button>
           )}
           {oauth?.microsoft && (
             <Button icon={Mail} loading={start.isPending && start.variables === 'microsoft'} onClick={() => start.mutate('microsoft')}>
-              Connect Microsoft 365
+              {t('integrationSettings.accounts.connectMicrosoft')}
             </Button>
           )}
           <Button icon={Inbox} onClick={() => setDialog({ kind: 'imap' })}>
-            Connect a mailbox (IMAP)
+            {t('integrationSettings.accounts.connectImap')}
           </Button>
           <Button icon={CalendarSync} onClick={() => setDialog({ kind: 'ics' })}>
-            Subscribe to a calendar
+            {t('integrationSettings.accounts.subscribeCalendar')}
           </Button>
         </div>
       </div>
@@ -506,7 +558,7 @@ export function PhoneCard() {
     onSuccess: async (u) => {
       setPhone(u.phone ?? '');
       await Promise.all([qc.invalidateQueries({ queryKey: ['session'] }), invalidateIntegrations(qc)]);
-      toast.success(u.phone ? 'Phone number saved' : 'Phone number removed');
+      toast.success(u.phone ? t('integrationSettings.phone.saved') : t('integrationSettings.phone.removed'));
     },
   });
   const submit = (e: FormEvent) => {
@@ -518,27 +570,29 @@ export function PhoneCard() {
       title={
         <span className="flex items-center gap-2">
           <Phone className="size-4 text-slate-400" aria-hidden />
-          Phone
+          {t('integrationSettings.phone.title')}
         </span>
       }
     >
-      <form onSubmit={submit} className="space-y-3" aria-label="Phone">
+      <form onSubmit={submit} className="space-y-3" aria-label={t('integrationSettings.phone.title')}>
         <ErrorBanner error={save.error} />
-        <FormField label="Your phone number" htmlFor="my-phone" help="In international format, e.g. +1 415 555 0100.">
+        <FormField label={t('integrationSettings.phone.label')} htmlFor="my-phone" help={t('integrationSettings.phone.help')}>
           <input id="my-phone" className="input" type="tel" autoComplete="tel" maxLength={40} value={phone} onChange={(e) => setPhone(e.target.value)} />
         </FormField>
         <p className="text-xs text-slate-500">
           {telephony?.twilio
-            ? `When you click Call on a record, titoForce rings this phone first, then connects you. Calls to ${telephony.number ?? 'the company number'} from people whose records you own ring this phone too.`
-            : 'Calling from titoForce is not set up on this server. You can still log calls by hand.'}
+            ? telephony.number !== null
+              ? t('integrationSettings.phone.twilio', { number: telephony.number })
+              : t('integrationSettings.phone.twilioNoNumber')
+            : t('integrationSettings.phone.off')}
         </p>
         <div className="flex gap-2">
           <Button type="submit" variant="primary" loading={save.isPending && save.variables !== null} disabled={phone.trim() === (user.phone ?? '')}>
-            Save
+            {t('common.save')}
           </Button>
           {user.phone && (
             <Button variant="ghost" loading={save.isPending && save.variables === null} onClick={() => save.mutate(null)}>
-              Remove
+              {t('common.remove')}
             </Button>
           )}
         </div>
@@ -566,56 +620,67 @@ export function CalendarFeedCard() {
     mutationFn: () => api.del('/api/integrations/calendar-feed'),
     onSuccess: () => {
       setUrl(null);
-      toast.success('Calendar link turned off');
+      toast.success(t('integrationSettings.feed.turnedOff'));
       return invalidateIntegrations(qc);
     },
   });
   const renew = async () => {
-    if (await confirm({ title: 'Create a new link?', message: 'The current link stops working. Calendars subscribed to it stop updating until you subscribe to the new one.', confirmLabel: 'Create new link' }))
+    if (
+      await confirm({
+        title: t('integrationSettings.feed.renewTitle'),
+        message: t('integrationSettings.feed.renewMessage'),
+        confirmLabel: t('integrationSettings.feed.renew'),
+      })
+    )
       create.mutate();
   };
   const turnOff = async () => {
-    if (await confirm({ title: 'Turn off the calendar link?', message: 'Calendars subscribed to it stop updating.', confirmLabel: 'Turn off', danger: true })) remove.mutate();
+    if (
+      await confirm({
+        title: t('integrationSettings.feed.turnOffTitle'),
+        message: t('integrationSettings.feed.turnOffMessage'),
+        confirmLabel: t('integrationSettings.feed.turnOff'),
+        danger: true,
+      })
+    )
+      remove.mutate();
   };
   return (
     <Card
       title={
         <span className="flex items-center gap-2">
           <CalendarDays className="size-4 text-slate-400" aria-hidden />
-          Calendar link
+          {t('integrationSettings.feed.title')}
         </span>
       }
     >
       <div className="space-y-3">
-        <p className="text-sm text-slate-600">
-          Subscribe to your titoForce meetings, calls and tasks from Google Calendar, Outlook or Apple Calendar. Calendar apps refresh subscriptions on their own schedule, often
-          only every few hours.
-        </p>
+        <p className="text-sm text-slate-600">{t('integrationSettings.feed.help')}</p>
         <ErrorBanner error={create.error ?? remove.error} />
         {url ? (
           <div className="space-y-1.5">
-            <CopyField value={url} label="Calendar link" />
-            <p className="text-xs text-amber-700">Copy it now: it is shown only once. Anyone with the link can see your schedule.</p>
+            <CopyField value={url} label={t('integrationSettings.feed.title')} />
+            <p className="text-xs text-amber-700">{t('integrationSettings.feed.copyNow')}</p>
           </div>
         ) : enabled ? (
           <p className="flex items-center gap-2 text-sm text-slate-700">
-            <Badge color="green">On</Badge>
-            Your link is active. For security, it is not shown again.
+            <Badge color="green">{t('integrationSettings.feed.on')}</Badge>
+            {t('integrationSettings.feed.active')}
           </p>
         ) : null}
         <div className="flex flex-wrap gap-2">
           {enabled || url ? (
             <>
               <Button loading={create.isPending} onClick={() => void renew()}>
-                Create new link
+                {t('integrationSettings.feed.renew')}
               </Button>
               <Button variant="ghost" loading={remove.isPending} onClick={() => void turnOff()}>
-                Turn off
+                {t('integrationSettings.feed.turnOff')}
               </Button>
             </>
           ) : (
             <Button variant="primary" loading={create.isPending} disabled={status.isLoading} onClick={() => create.mutate()}>
-              Create calendar link
+              {t('integrationSettings.feed.create')}
             </Button>
           )}
         </div>

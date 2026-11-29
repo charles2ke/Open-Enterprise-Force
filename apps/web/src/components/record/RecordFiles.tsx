@@ -4,6 +4,7 @@ import { File, FileArchive, FileImage, FileSpreadsheet, FileText, type LucideIco
 import { type DragEvent, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api, errorMessage } from '../../api.ts';
+import { t, tx } from '../../i18n/index.ts';
 import { formatDateTime, relativeTime } from '../../lib/format.ts';
 import { usePermissions } from '../../lib/hooks.ts';
 import { formatBytes, readAsDataUrl, useIntegrationStatus } from '../../lib/integrations.ts';
@@ -44,20 +45,20 @@ export function FilesCard({ def, record }: { def: ObjectDef; record: CrmRecord }
   const upload = useMutation({
     mutationFn: async (list: globalThis.File[]) => {
       const big = maxBytes ? list.find((f) => f.size > maxBytes) : undefined;
-      if (big && maxBytes) throw new Error(`“${big.name}” is larger than the ${formatBytes(maxBytes)} limit`);
+      if (big && maxBytes) throw new Error(t('recordFiles.tooLarge', { name: big.name, limit: formatBytes(maxBytes) }));
       const done: AttachmentDTO[] = [];
       for (const f of list) {
         done.push(await api.post<AttachmentDTO>(`/api/records/${def.apiName}/${record.id}/attachments`, { fileName: f.name, contentType: f.type || null, data: await readAsDataUrl(f) }));
       }
       return done;
     },
-    onSuccess: (done) => toast.success(done.length === 1 ? `“${done[0]!.fileName}” uploaded` : `${done.length} files uploaded`),
+    onSuccess: (done) => toast.success(done.length === 1 ? t('recordFiles.uploaded', { name: done[0]!.fileName }) : t('recordFiles.uploadedCount', { count: done.length })),
     onError: (err) => toast.error(errorMessage(err)),
     onSettled: refresh,
   });
   const remove = useMutation({
     mutationFn: (f: AttachmentDTO) => api.del(downloadUrl(f.id)),
-    onSuccess: (_r, f) => toast.success(`“${f.fileName}” deleted`),
+    onSuccess: (_r, f) => toast.success(t('recordFiles.deleted', { name: f.fileName })),
     onError: (err) => toast.error(errorMessage(err)),
     onSettled: refresh,
   });
@@ -72,7 +73,7 @@ export function FilesCard({ def, record }: { def: ObjectDef; record: CrmRecord }
     if (canEdit) pick(e.dataTransfer.files);
   };
   const onDelete = async (f: AttachmentDTO) => {
-    if (await confirm({ title: 'Delete file?', message: `“${f.fileName}” will be permanently deleted.`, confirmLabel: 'Delete', danger: true })) remove.mutate(f);
+    if (await confirm({ title: t('recordFiles.deleteTitle'), message: t('recordFiles.deleteMessage', { name: f.fileName }), confirmLabel: t('common.delete'), danger: true })) remove.mutate(f);
   };
   const list = files.data ?? [];
 
@@ -81,19 +82,20 @@ export function FilesCard({ def, record }: { def: ObjectDef; record: CrmRecord }
       title={
         <span className="flex items-center gap-2">
           <Paperclip className="size-4 text-slate-400" aria-hidden />
-          Files{list.length > 0 && <span className="font-normal text-slate-400">({list.length})</span>}
+          {t('recordFiles.title')}
+          {list.length > 0 && <span className="font-normal text-slate-400">({list.length})</span>}
         </span>
       }
       actions={
         canEdit && (
           <Button size="sm" icon={Upload} loading={upload.isPending} onClick={() => input.current?.click()}>
-            Upload
+            {t('recordFiles.upload')}
           </Button>
         )
       }
       bodyClassName="p-0"
     >
-      <input ref={input} type="file" multiple className="hidden" aria-label="Upload files" onChange={(e) => pick(e.target.files)} />
+      <input ref={input} type="file" multiple className="hidden" aria-label={t('recordFiles.uploadFiles')} onChange={(e) => pick(e.target.files)} />
       <div
         onDragOver={(e) => {
           if (!canEdit) return;
@@ -109,9 +111,9 @@ export function FilesCard({ def, record }: { def: ObjectDef; record: CrmRecord }
         ) : files.error ? (
           <ErrorBanner error={files.error} className="m-3" />
         ) : list.length === 0 ? (
-          <p className="px-4 py-4 text-center text-sm text-slate-400">{canEdit ? 'No files yet. Drop files here or upload them.' : 'No files yet.'}</p>
+          <p className="px-4 py-4 text-center text-sm text-slate-400">{t(canEdit ? 'recordFiles.emptyEditable' : 'recordFiles.empty')}</p>
         ) : (
-          <ul className="divide-y divide-slate-100" aria-label="Files">
+          <ul className="divide-y divide-slate-100" aria-label={t('recordFiles.title')}>
             {list.map((f) => {
               const IconCmp = fileIcon(f.contentType);
               return (
@@ -123,27 +125,26 @@ export function FilesCard({ def, record }: { def: ObjectDef; record: CrmRecord }
                     </a>
                     <p className="truncate text-xs text-slate-500">
                       {formatBytes(f.size)} ·{' '}
-                      {f.activity ? (
-                        <>
-                          from{' '}
-                          <Link to={`/r/${f.activity.id}`} className="hover:text-indigo-600 hover:underline">
-                            {f.activity.name}
-                          </Link>
-                        </>
-                      ) : (
-                        (f.createdByName ?? 'Someone')
-                      )}{' '}
+                      {f.activity
+                        ? tx('recordFiles.fromActivity', {
+                            activity: (
+                              <Link to={`/r/${f.activity.id}`} className="hover:text-indigo-600 hover:underline">
+                                {f.activity.name}
+                              </Link>
+                            ),
+                          })
+                        : (f.createdByName ?? t('record.activity.someone'))}{' '}
                       · <span title={formatDateTime(f.createdAt)}>{relativeTime(f.createdAt)}</span>
                     </p>
                   </div>
-                  {canEdit && !f.activity && <IconButton icon={Trash2} label={`Delete ${f.fileName}`} disabled={remove.isPending} onClick={() => void onDelete(f)} />}
+                  {canEdit && !f.activity && <IconButton icon={Trash2} label={t('recordFiles.delete', { name: f.fileName })} disabled={remove.isPending} onClick={() => void onDelete(f)} />}
                 </li>
               );
             })}
           </ul>
         )}
       </div>
-      {canEdit && maxBytes !== null && <p className="border-t border-slate-100 px-4 py-2 text-xs text-slate-400">Up to {formatBytes(maxBytes)} per file.</p>}
+      {canEdit && maxBytes !== null && <p className="border-t border-slate-100 px-4 py-2 text-xs text-slate-400">{t('recordFiles.maxSize', { size: formatBytes(maxBytes) })}</p>}
     </Card>
   );
 }

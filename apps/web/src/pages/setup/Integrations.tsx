@@ -5,17 +5,17 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api.ts';
 import { Badge, Card, CopyField, ErrorBanner, Loading, PageHeader } from '../../components/ui.tsx';
-import { formatBytes, PROVIDER_LABEL } from '../../lib/integrations.ts';
-import { plural } from '../../lib/format.ts';
+import { intlLocale, t, tx } from '../../i18n/index.ts';
+import { formatBytes, providerLabel } from '../../lib/integrations.ts';
 
-function Status({ on, onLabel = 'Configured', offLabel = 'Not configured' }: { on: boolean; onLabel?: string; offLabel?: string }) {
+function Status({ on, onLabel = t('setupIntegrations.configured'), offLabel = t('setupIntegrations.notConfigured') }: { on: boolean; onLabel?: string; offLabel?: string }) {
   return <Badge color={on ? 'green' : 'gray'}>{on ? onLabel : offLabel}</Badge>;
 }
 
 function Env({ names }: { names: string[] }) {
   return (
     <p className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-      Set with
+      {t('setupIntegrations.setWith')}
       {names.map((n) => (
         <code key={n} className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">
           {n}
@@ -57,7 +57,7 @@ export default function SetupIntegrations() {
   const s = q.data;
   return (
     <div className="mx-auto max-w-5xl p-6">
-      <PageHeader title="Integrations" subtitle="Email, calendars, phone calls and files. Providers are configured with server environment variables." />
+      <PageHeader title={t('setupIntegrations.title')} subtitle={t('setupIntegrations.subtitle')} />
       {q.isLoading ? (
         <Loading />
       ) : q.error ? (
@@ -65,97 +65,85 @@ export default function SetupIntegrations() {
       ) : s ? (
         <div className="space-y-5">
           <p className="text-sm text-slate-600">
-            People connect their own mailboxes and calendars, add their phone number and get a calendar link in{' '}
-            <Link to="/settings" className="text-indigo-600 hover:underline">
-              My settings
-            </Link>
-            .
+            {tx('setupIntegrations.intro', {
+              link: (
+                <Link to="/settings" className="text-indigo-600 hover:underline">
+                  {t('setupIntegrations.settingsLink')}
+                </Link>
+              ),
+            })}
           </p>
 
-          <Section icon={KeyRound} title="Server" status={<Status on={s.secretKey} onLabel="Secret key set" offLabel="No secret key" />}>
-            <Field label="Public address">
-              <CopyField value={s.publicUrl} label="Public address" />
+          <Section
+            icon={KeyRound}
+            title={t('setupIntegrations.server.title')}
+            status={<Status on={s.secretKey} onLabel={t('setupIntegrations.server.secretKeySet')} offLabel={t('setupIntegrations.server.noSecretKey')} />}
+          >
+            <Field label={t('setupIntegrations.server.publicAddress')}>
+              <CopyField value={s.publicUrl} label={t('setupIntegrations.server.publicAddress')} />
             </Field>
-            <p>Google and Microsoft sign-in, calendar links and Twilio webhooks use this address, so it must be the one people and providers reach titoForce at.</p>
-            {!s.secretKey && (
-              <p className="rounded-md bg-amber-50 px-3 py-2 text-amber-800">
-                Passwords and tokens of connected accounts are encrypted with a key stored in the database. Set a secret key so that a copy of the database alone does not expose
-                them. In production, accounts cannot be connected until it is set.
-              </p>
-            )}
+            <p>{t('setupIntegrations.server.publicAddressHelp')}</p>
+            {!s.secretKey && <p className="rounded-md bg-amber-50 px-3 py-2 text-amber-800">{t('setupIntegrations.server.noSecretKeyWarning')}</p>}
             <Env names={['TITO_PUBLIC_URL', 'TITO_SECRET_KEY']} />
           </Section>
 
           <div className="grid gap-5 @3xl:grid-cols-2">
-            <Section icon={Send} title="Email relay" status={<Status on={s.smtpRelay.configured} />}>
+            <Section icon={Send} title={t('setupIntegrations.relay.title')} status={<Status on={s.smtpRelay.configured} />}>
               <p>
-                {s.smtpRelay.configured ? (
-                  <>
-                    People without a connected mailbox send from <span className="font-medium text-slate-900">{s.smtpRelay.from}</span>, with replies going to their own
-                    address.
-                  </>
-                ) : (
-                  'Without a relay, only people who connect a mailbox can send email from titoForce. Everyone can still log emails.'
-                )}
+                {s.smtpRelay.configured
+                  ? tx('setupIntegrations.relay.on', { from: <span className="font-medium text-slate-900">{s.smtpRelay.from}</span> })
+                  : t('setupIntegrations.relay.off')}
               </p>
               <Env names={['TITO_SMTP_URL', 'TITO_EMAIL_FROM']} />
             </Section>
 
-            <Section icon={Paperclip} title="Sync and files">
+            <Section icon={Paperclip} title={t('setupIntegrations.sync.title')}>
               <p>
-                {s.syncIntervalMinutes > 0 ? `Connected accounts are synced every ${plural(s.syncIntervalMinutes, 'minute')}.` : 'Automatic sync is off; people sync accounts by hand.'}{' '}
-                Files can be up to {formatBytes(s.attachmentMaxBytes)} each.
+                {s.syncIntervalMinutes > 0
+                  ? t('setupIntegrations.sync.interval', { count: s.syncIntervalMinutes, size: formatBytes(s.attachmentMaxBytes) })
+                  : t('setupIntegrations.sync.manual', { size: formatBytes(s.attachmentMaxBytes) })}
               </p>
               <Env names={['TITO_SYNC_INTERVAL_MINUTES', 'TITO_ATTACHMENT_MAX_MB']} />
             </Section>
 
-            <Section icon={Mail} title="Google" status={<Status on={s.google} />}>
-              <p>Gmail and Google Calendar. In Google Cloud, enable the Gmail API and Google Calendar API, and create an OAuth client of type “Web application” with this redirect URI:</p>
-              <CopyField value={s.oauthRedirects.google} label="Google redirect URI" />
-              <p className="text-xs text-slate-500">
-                titoForce asks to read Gmail, which Google treats as a restricted scope: unless the OAuth app is internal to your Google Workspace, Google has to verify it before
-                other people can connect.
-              </p>
+            <Section icon={Mail} title={providerLabel('google')} status={<Status on={s.google} />}>
+              <p>{t('setupIntegrations.google.help')}</p>
+              <CopyField value={s.oauthRedirects.google} label={t('setupIntegrations.google.redirect')} />
+              <p className="text-xs text-slate-500">{t('setupIntegrations.google.verification')}</p>
               <Env names={['TITO_GOOGLE_CLIENT_ID', 'TITO_GOOGLE_CLIENT_SECRET']} />
             </Section>
 
-            <Section icon={Mail} title="Microsoft 365" status={<Status on={s.microsoft} />}>
-              <p>Outlook mail and calendar through Microsoft Graph. Register an app in Microsoft Entra ID with a client secret and this Web redirect URI:</p>
-              <CopyField value={s.oauthRedirects.microsoft} label="Microsoft redirect URI" />
-              <p className="text-xs text-slate-500">
-                Delegated permissions: User.Read, Mail.Read, Mail.Send, Calendars.ReadWrite and offline_access. Unless TITO_MICROSOFT_TENANT is set to your tenant ID, the app
-                must accept accounts in any organizational directory.
-              </p>
+            <Section icon={Mail} title={providerLabel('microsoft')} status={<Status on={s.microsoft} />}>
+              <p>{t('setupIntegrations.microsoft.help')}</p>
+              <CopyField value={s.oauthRedirects.microsoft} label={t('setupIntegrations.microsoft.redirect')} />
+              <p className="text-xs text-slate-500">{t('setupIntegrations.microsoft.permissions')}</p>
               <Env names={['TITO_MICROSOFT_CLIENT_ID', 'TITO_MICROSOFT_CLIENT_SECRET', 'TITO_MICROSOFT_TENANT']} />
             </Section>
           </div>
 
-          <Section icon={Phone} title="Twilio phone calls" status={<Status on={s.twilio.configured} />}>
+          <Section icon={Phone} title={t('setupIntegrations.twilio.title')} status={<Status on={s.twilio.configured} />}>
             {s.twilio.configured ? (
-              <p>
-                Calls go out from <span className="font-medium text-slate-900">{s.twilio.number}</span>. Click-to-call rings the person's own phone first; when they press 1, Twilio
-                connects the customer. Calls to the number ring the owner of the caller's record; unknown callers, and owners without a phone number, fall back to the first administrator.
-              </p>
+              <p>{tx('setupIntegrations.twilio.on', { number: <span className="font-medium text-slate-900">{s.twilio.number}</span> })}</p>
             ) : (
-              <p>Click-to-call and inbound call logging. Without Twilio, people log calls by hand.</p>
+              <p>{t('setupIntegrations.twilio.off')}</p>
             )}
-            <Field label="“A call comes in” webhook of the number (HTTP POST)">
-              <CopyField value={s.twilio.inboundWebhook} label="Twilio voice webhook" />
+            <Field label={t('setupIntegrations.twilio.webhook')}>
+              <CopyField value={s.twilio.inboundWebhook} label={t('setupIntegrations.twilio.webhookLabel')} />
             </Field>
-            <p className="text-xs text-slate-500">titoForce sets status callbacks on each call itself. Requests are checked against Twilio's signature, which covers the public address.</p>
+            <p className="text-xs text-slate-500">{t('setupIntegrations.twilio.signature')}</p>
             <Env names={['TITO_TWILIO_ACCOUNT_SID', 'TITO_TWILIO_AUTH_TOKEN', 'TITO_TWILIO_NUMBER', 'TITO_DEFAULT_CALLING_CODE']} />
           </Section>
 
-          <Section icon={CalendarDays} title="Connected accounts">
+          <Section icon={CalendarDays} title={t('setupIntegrations.accounts.title')}>
             {s.accounts.length === 0 ? (
-              <p>Nobody has connected a mailbox or calendar yet.</p>
+              <p>{t('setupIntegrations.accounts.empty')}</p>
             ) : (
-              <table className="w-full text-sm" aria-label="Connected accounts by provider">
+              <table className="w-full text-sm" aria-label={t('setupIntegrations.accounts.table')}>
                 <thead>
                   <tr className="text-left text-xs text-slate-500">
-                    <th className="py-1.5 font-medium">Provider</th>
-                    <th className="py-1.5 text-right font-medium">Accounts</th>
-                    <th className="py-1.5 text-right font-medium">With sync errors</th>
+                    <th className="py-1.5 font-medium">{t('setupIntegrations.accounts.provider')}</th>
+                    <th className="py-1.5 text-right font-medium">{t('setupIntegrations.accounts.accounts')}</th>
+                    <th className="py-1.5 text-right font-medium">{t('setupIntegrations.accounts.failing')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -163,9 +151,9 @@ export default function SetupIntegrations() {
                     .sort((a, b) => ORDER.indexOf(a.provider) - ORDER.indexOf(b.provider))
                     .map((a) => (
                       <tr key={a.provider}>
-                        <td className="py-2 text-slate-900">{PROVIDER_LABEL[a.provider]}</td>
-                        <td className="py-2 text-right tabular-nums">{a.total.toLocaleString()}</td>
-                        <td className="py-2 text-right tabular-nums">{a.failing ? <Badge color="red">{a.failing.toLocaleString()}</Badge> : '0'}</td>
+                        <td className="py-2 text-slate-900">{providerLabel(a.provider)}</td>
+                        <td className="py-2 text-right tabular-nums">{a.total.toLocaleString(intlLocale())}</td>
+                        <td className="py-2 text-right tabular-nums">{a.failing ? <Badge color="red">{a.failing.toLocaleString(intlLocale())}</Badge> : '0'}</td>
                       </tr>
                     ))}
                 </tbody>

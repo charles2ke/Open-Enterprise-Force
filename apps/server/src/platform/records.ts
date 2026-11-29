@@ -1,5 +1,6 @@
 import {
   type CrmRecord,
+  type EditConflictDetails,
   evaluateExpression,
   type RecordAccess,
   type FieldDef,
@@ -10,6 +11,7 @@ import {
   type RecordData,
   type RecordQuery,
   type RefMap,
+  type RelatedListOption,
   renderTemplate,
   type SearchResultGroup,
   stringify,
@@ -20,7 +22,8 @@ import {
 import { type Db, jsonText, parseJson, type SqlParam } from '../db/database.ts';
 import { AppError, badRequest, chunk, clamp, forbidden, newId, notFound, nowIso, placeholders, truncate } from '../util.ts';
 import { indexContactPoints, touchesContactPoints } from './contact-points.ts';
-import type { EventBus } from './events.ts';
+import type { EventBus, RecordChangeEvent } from './events.ts';
+import { relatedListOptions } from './layouts.ts';
 import { isComputedField, type MetadataService } from './metadata.ts';
 import { assertCanCreate, assertCanReadObject, canChangeOwner, canSeeField, fieldAccessOf, objectPermission, type Principal } from './principal.ts';
 import { type BuildContext, fieldExpr, filterSql, searchTermsSql, sortSql } from './query-builder.ts';
@@ -205,6 +208,11 @@ export interface WriteOptions {
   timestamp?: string;
   /** Extra writes committed in the same transaction as a new record (e.g. the details of a logged email). */
   afterInsert?: (tx: Db, record: CrmRecord) => Promise<void>;
+  /**
+   * The `updatedAt` of the version the edit started from. Fields someone else changed since then are not overwritten:
+   * the update fails with 409 `edit_conflict` (details: EditConflictDetails). Changes to other fields are kept.
+   */
+  expectedUpdatedAt?: string;
 }
 
 /** Adds integration details (email, call, meeting, files) to the activity items of a timeline. */
@@ -272,6 +280,39 @@ export class RecordService {
     );
     const read = !!Number(row?.r ?? 0);
     return { read, edit: read && !!Number(row?.e ?? 0), delete: read && !!Number(row?.d ?? 0) };
+  }
+
+  /**
+   * The changes the principal may learn about (realtime updates): to records it can read, or could read before the
+   * change or deletion. Stored records are checked in the database, earlier states against the sharing rules.
+   */
+  async visibleChanges(principal: Principal, events: RecordChangeEvent[]): Promise<RecordChangeEvent[]> {
+    const byObject = new Map<string, RecordChangeEvent[]>();
+    for (const e of events) byObject.set(e.object, [...(byObject.get(e.object) ?? []), e]);
+    const visible = new Set<RecordChangeEvent>();
+    for (const [object, changes] of byObject) {
+      const read = objectPermission(principal, object).read;
+      if (!this.metadata.get(object) || read === 'none') continue;
+      if (read === 'all') {
+        for (const e of changes) visible.add(e);
+        continue;
+      }
+      const readable = await this.readableIds(principal, object, changes.filter((e) => e.type !== 'deleted').map((e) => e.record.id));
+      const rules = await this.sharing.rulesFor(principal, object);
+      for (const e of changes) {
+        if (e.type !== 'deleted' && readable.has(e.record.id)) {
+          visible.add(e);
+          continue;
+        }
+        for (const state of e.type === 'deleted' ? [e.record, e.previous] : [e.previous]) {
+          if (state && (await this.sharing.sharesState(principal, object, toFlat(state), rules))) {
+            visible.add(e);
+            break;
+          }
+        }
+      }
+    }
+    return events.filter((e) => visible.has(e));
   }
 
   /** The ids among `ids` (records of one object) that the principal can read. */
@@ -427,32 +468,25 @@ export class RecordService {
   }
 
   /** Child records that reference this record (related lists). */
-  async related(principal: Principal, object: string, id: string): Promise<{ lists: RelatedList[]; refs: RefMap }> {
-    const def = this.metadata.require(object);
+  /** Child records for a record page's related lists (by default every lookup to the object, in field order). */
+  async related(principal: Principal, object: string, id: string, lists: RelatedListOption[] = relatedListOptions(this.metadata, object)): Promise<{ lists: RelatedList[]; refs: RefMap }> {
+    this.metadata.require(object);
     await this.get(principal, object, id);
-    const lists: RelatedList[] = [];
+    const out: RelatedList[] = [];
     const refs: RefMap = {};
-    const refsFrom = this.metadata.referencingFields(object);
-    for (const { object: child, field } of refsFrom) {
-      if (child.apiName === 'activity' && field.apiName === 'related_to') continue; // shown on the timeline
-      if (objectPermission(principal, child.apiName).read === 'none') continue;
-      if (!canSeeField(principal, child.apiName, field)) continue;
-      const res = await this.query(principal, child.apiName, {
+    for (const list of lists) {
+      const field = this.metadata.get(list.object)?.fields.find((f) => f.apiName === list.field);
+      if (!field || objectPermission(principal, list.object).read === 'none') continue;
+      if (!canSeeField(principal, list.object, field)) continue;
+      const res = await this.query(principal, list.object, {
         filters: { match: 'all', rules: [{ field: field.apiName, op: 'eq', value: id }] },
         pageSize: 10,
       });
       if (field.referenceTo === '*' && res.total === 0) continue;
-      const ambiguous = refsFrom.filter((r) => r.object.apiName === child.apiName).length > 1 || child.apiName === def.apiName;
-      lists.push({
-        object: child.apiName,
-        field: field.apiName,
-        label: ambiguous ? `${child.pluralLabel} (${field.label})` : child.pluralLabel,
-        total: res.total,
-        records: res.records,
-      });
+      out.push({ object: list.object, field: list.field, label: list.label, total: res.total, records: res.records });
       Object.assign(refs, res.refs);
     }
-    return { lists, refs };
+    return { lists: out, refs };
   }
 
   /** Activities, field history and agent runs for a record, newest first. */
@@ -745,7 +779,8 @@ export class RecordService {
     if (!row || !Number(row.active)) throw badRequest('Owner must be an active user', { field: 'owner_id' });
   }
 
-  private async writeHistory(tx: Db, rec: CrmRecord, event: 'created' | 'updated' | 'deleted', changes: FieldChange[] | null, principal: Principal): Promise<void> {
+  /** `at` is when the change happened: for an edit, the record's new updatedAt, which assertNoEditConflict relies on. */
+  private async writeHistory(tx: Db, rec: CrmRecord, event: 'created' | 'updated' | 'deleted', changes: FieldChange[] | null, principal: Principal, at: string): Promise<void> {
     await tx.run(
       'INSERT INTO record_history (id, record_id, object_api_name, event, changes, actor_type, actor_id, actor_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
@@ -757,7 +792,7 @@ export class RecordService {
         principal.type === 'public' ? 'system' : principal.type,
         principal.agentId ?? principal.userId,
         principal.name,
-        event === 'created' ? rec.createdAt : nowIso(),
+        at,
       ],
     );
   }
@@ -795,7 +830,7 @@ export class RecordService {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [id, object, name, owner, JSON.stringify(fields), this.searchText(def, name, fields), now, now, principal.userId, principal.userId],
       );
-      await this.writeHistory(tx, record, 'created', null, principal);
+      await this.writeHistory(tx, record, 'created', null, principal, record.createdAt);
       await indexContactPoints(tx, def, id, fields, true);
       await this.refreshRollups(tx, object, [fields]);
       if (opts.afterInsert) await opts.afterInsert(tx, record);
@@ -835,11 +870,11 @@ export class RecordService {
   ): Promise<CrmRecord | undefined> {
     const def = this.metadata.require(object);
     // Form edits and counter increments must both compare their complete snapshot:
-    // otherwise a stale full-record write could undo either kind of update.
-    const snapshot = object === 'web_form'
-      ? await this.db.get<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id = ?`, [id])
-      : undefined;
-    const current = object === 'web_form' ? (snapshot ? rowToRecord(snapshot) : undefined) : await this.getRaw(id);
+    // otherwise a stale full-record write could undo either kind of update. Edits checked for conflicts do the same,
+    // so nothing can change between the check and the write.
+    const guarded = object === 'web_form' || !!opts.expectedUpdatedAt;
+    const snapshot = guarded ? await this.db.get<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id = ?`, [id]) : undefined;
+    const current = guarded ? (snapshot ? rowToRecord(snapshot) : undefined) : await this.getRaw(id);
     if (!current || current.object !== object) throw notFound(`${def.label} not found`);
     const access = await this.recordAccess(principal, def, id);
     if (!access.read) throw notFound(`${def.label} not found`);
@@ -852,6 +887,11 @@ export class RecordService {
     }
     const changedInputs: RecordData = {};
     for (const [k, v] of Object.entries(values)) if (!same(current.fields[k], v)) changedInputs[k] = v;
+    if (opts.expectedUpdatedAt && opts.expectedUpdatedAt !== current.updatedAt) {
+      const edited = Object.keys(changedInputs);
+      if (ownerId !== undefined && ownerId !== current.ownerId) edited.push('owner_id');
+      await this.assertNoEditConflict(principal, def, current, opts.expectedUpdatedAt, edited);
+    }
     await this.validateReferences(def, changedInputs, id);
 
     let newOwner = current.ownerId;
@@ -862,7 +902,8 @@ export class RecordService {
       newOwner = ownerId;
     }
     const merged: RecordData = { ...current.fields, ...values };
-    const now = opts.timestamp ?? nowIso();
+    // Strictly after the previous version, so updatedAt identifies a version (see expectedUpdatedAt).
+    const now = opts.timestamp ?? new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1 || 0)).toISOString();
     const { fields, name } = this.finalize(def, merged, { id, ownerId: newOwner, createdAt: current.createdAt, updatedAt: now });
 
     const changed = new Set<string>();
@@ -898,18 +939,44 @@ export class RecordService {
         ...(snapshot ? [snapshot.object_api_name, snapshot.name, snapshot.owner_id, typeof snapshot.data === 'string' ? snapshot.data : JSON.stringify(snapshot.data), snapshot.updated_at, snapshot.updated_by] : []),
       ]);
       if (!result.changes) return false;
-      if (history.length) await this.writeHistory(tx, record, 'updated', history, principal);
+      if (history.length) await this.writeHistory(tx, record, 'updated', history, principal, record.updatedAt);
       if (touchesContactPoints(def, changed)) await indexContactPoints(tx, def, id, fields);
       await this.refreshRollups(tx, object, [current.fields, fields]);
       return true;
     });
 
     if (!written) {
+      // The record changed since it was read: start again from the new version (or report it deleted).
       if (snapshot) return undefined;
       throw notFound(`${def.label} not found`);
     }
     if (!opts.silent) await this.events.emit({ type: 'updated', object, record, previous: current, changed: [...changed], principal });
     return this.presentCurrent(principal, def, (await this.getRaw(id)) ?? record);
+  }
+
+  /** Fails if someone else changed any of `edited` (field API names, or owner_id) after `since`. */
+  private async assertNoEditConflict(principal: Principal, def: ObjectDef, current: CrmRecord, since: string, edited: string[]): Promise<void> {
+    if (!edited.length) return;
+    const rows = await this.db.all<{ changes: string | null; actor_name: string | null; created_at: string }>(
+      "SELECT changes, actor_name, created_at FROM record_history WHERE record_id = ? AND event = 'updated' AND created_at > ? ORDER BY created_at",
+      [current.id, since],
+    );
+    const lastChange = new Map<string, { by: string | null; at: string }>();
+    for (const row of rows) for (const c of parseJson<FieldChange[]>(row.changes, [])) lastChange.set(c.field, { by: row.actor_name, at: row.created_at });
+    const conflicts = edited.filter((f) => lastChange.has(f));
+    if (!conflicts.length) return;
+    const visible = this.redact(principal, current);
+    const details: EditConflictDetails = {
+      updatedAt: current.updatedAt,
+      fields: conflicts.map((f) => ({
+        apiName: f,
+        label: f === 'owner_id' ? 'Owner' : (def.fields.find((x) => x.apiName === f)?.label ?? f),
+        value: f === 'owner_id' ? visible.ownerId : (visible.fields[f] ?? null),
+        ...lastChange.get(f)!,
+      })),
+    };
+    const labels = details.fields.map((f) => f.label).join(', ');
+    throw new AppError(409, 'edit_conflict', `Someone else changed ${labels} while you were editing. Review their changes and save again.`, details);
   }
 
   async delete(principal: Principal, object: string, id: string, opts: WriteOptions = {}): Promise<{ deleted: number }> {
@@ -943,7 +1010,7 @@ export class RecordService {
       }
       const ids = deleted.map((r) => r.id);
       for (const part of chunk(ids, 200)) await tx.run(`DELETE FROM records WHERE id IN (${placeholders(part.length)})`, part);
-      await this.writeHistory(tx, root, 'deleted', null, principal);
+      await this.writeHistory(tx, root, 'deleted', null, principal, nowIso());
 
       // Clear remaining lookups that pointed at deleted records.
       const deletedObjects = [...new Set(deleted.map((r) => r.object))];
@@ -959,7 +1026,7 @@ export class RecordService {
             const rec = rowToRecord(row);
             const { fields, name } = this.finalize(refObj, { ...rec.fields, [field.apiName]: null }, { id: rec.id, ownerId: rec.ownerId, createdAt: rec.createdAt, updatedAt: rec.updatedAt });
             await tx.run('UPDATE records SET name = ?, data = ?, search_text = ? WHERE id = ?', [name, JSON.stringify(fields), this.searchText(refObj, name, fields), rec.id]);
-            await this.writeHistory(tx, rec, 'updated', [{ field: field.apiName, from: rec.fields[field.apiName], to: null }], principal);
+            await this.writeHistory(tx, rec, 'updated', [{ field: field.apiName, from: rec.fields[field.apiName], to: null }], principal, nowIso());
           }
         }
       }

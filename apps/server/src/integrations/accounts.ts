@@ -269,13 +269,16 @@ export class AccountService {
 
   // ---------- OAuth ----------
 
-  /** Starts a Google or Microsoft sign-in; returns the provider URL to send the browser to. */
-  async startOAuth(userId: string, provider: OAuthProvider): Promise<string> {
+  /**
+   * Starts a Google or Microsoft sign-in; returns the provider URL to send the browser to. The state starts with the
+   * organization's id: providers return every organization's sign-ins to the server's address (see `stateOrganization`).
+   */
+  async startOAuth(userId: string, provider: OAuthProvider, organization: string): Promise<string> {
     // Fail before the user signs in when the provider is not configured or credentials could not be stored.
     assertOAuthConfigured(this.cfg, provider);
     await this.secrets.ready();
     await this.db.run('DELETE FROM oauth_states WHERE created_at < ?', [new Date(Date.now() - STATE_TTL_MS).toISOString()]);
-    const state = randomBytes(32).toString('base64url');
+    const state = `${organization}.${randomBytes(32).toString('base64url')}`;
     const { verifier, challenge } = pkcePair();
     await this.db.run('INSERT INTO oauth_states (id, user_id, provider, code_verifier, created_at) VALUES (?, ?, ?, ?, ?)', [sha256(state), userId, provider, verifier, nowIso()]);
     return authorizationUrl(this.cfg, provider, state, challenge);

@@ -1,12 +1,14 @@
 import { buildApp } from './app.ts';
 import { loadConfig, loadDotEnv } from './config.ts';
 import { seedIfNeeded } from './seed/index.ts';
-import { createServices } from './services.ts';
+import { Platform } from './tenancy/platform.ts';
 
 loadDotEnv();
 const config = loadConfig();
-const services = await createServices(config);
-const app = await buildApp(services, { logger: { level: config.logLevel } });
+const platform = await Platform.open(config);
+// The default organization uses TITO_DATABASE_URL; further organizations are created by sign-up or `npm run orgs`.
+const services = await platform.servicesFor(platform.defaultTenant());
+const app = await buildApp(platform, { logger: { level: config.logLevel } });
 
 const seed = await seedIfNeeded(services, (msg) => app.log.info(msg));
 if (seed.generatedAdmin) {
@@ -17,12 +19,17 @@ if (seed.generatedAdmin) {
 }
 
 await app.listen({ port: config.port, host: config.host });
-services.integrations.start();
+// Email and calendar sync runs in every open organization; organizations closed while idle catch up when reopened.
+platform.onServices((_tenant, s) => s.integrations.start());
 const ai = services.agents.status();
 app.log.info(`titoForce is running at http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}`);
 app.log.info(`AI: ${ai.configured ? `${ai.provider} (${ai.model})` : 'offline rules engine (set OPENAI_API_KEY or ANTHROPIC_API_KEY to use an LLM)'}`);
 if (seed.demo) app.log.info('Demo data is loaded: sign in as maria@titoforce.example (or any demo user) with password "titoforce"');
 if (!config.secretKey && process.env.NODE_ENV === 'production') app.log.warn('TITO_SECRET_KEY is not set: two-factor secrets and SSO client secrets are stored unencrypted');
+const organizations = await platform.listTenants();
+if (organizations.length > 1 || config.allowSignup) {
+  app.log.info(`Organizations: ${organizations.length}${config.allowSignup ? ' (sign-up is open)' : ''}${config.baseDomain ? `, addressed as <id>.${config.baseDomain}` : ''}`);
+}
 
 let closing = false;
 async function shutdown(signal: string): Promise<void> {
@@ -31,7 +38,7 @@ async function shutdown(signal: string): Promise<void> {
   app.log.info(`${signal} received, shutting down`);
   try {
     await app.close();
-    await services.close();
+    await platform.close();
     process.exit(0);
   } catch (err) {
     app.log.error(err);

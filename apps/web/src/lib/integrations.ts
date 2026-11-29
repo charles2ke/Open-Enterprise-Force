@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery } from '@tanstack/react-query';
-import type { ConnectedAccountDTO, CrmRecord, IntegrationProvider, IntegrationStatus, ObjectDef } from '@titoforce/shared';
+import type { CALL_OUTCOMES, ConnectedAccountDTO, CrmRecord, IntegrationProvider, IntegrationStatus, ObjectDef } from '@titoforce/shared';
 import { api } from '../api.ts';
+import { intlLocale, t } from '../i18n/index.ts';
 
 export function useIntegrationStatus() {
   return useQuery({ queryKey: ['integrations', 'status'], queryFn: () => api.get<IntegrationStatus>('/api/integrations/status'), staleTime: 60_000 });
@@ -19,24 +20,29 @@ export function invalidateIntegrations(qc: QueryClient): Promise<void> {
   return qc.invalidateQueries({ queryKey: ['integrations'] });
 }
 
-export const PROVIDER_LABEL: Record<IntegrationProvider, string> = {
-  google: 'Google',
-  microsoft: 'Microsoft 365',
-  imap: 'IMAP mailbox',
-  ics: 'Calendar address',
-};
+export const providerLabel = (provider: IntegrationProvider): string => t(`integrations.provider.${provider}`);
 
-export const CALENDAR_LABEL: Record<IntegrationProvider, string> = {
-  google: 'Google Calendar',
-  microsoft: 'Outlook calendar',
-  imap: 'Calendar',
-  ics: 'Subscribed calendar',
-};
+export const calendarLabel = (provider: IntegrationProvider): string => t(`integrations.calendar.${provider}`);
+
+const OUTCOME_KEY = {
+  Connected: 'connected',
+  'Left voicemail': 'leftVoicemail',
+  'No answer': 'noAnswer',
+  Busy: 'busy',
+  'Wrong number': 'wrongNumber',
+} as const satisfies Record<(typeof CALL_OUTCOMES)[number], string>;
+
+/** Call outcomes are stored in English; this shows one in the UI language (an unknown value as it is). */
+export function callOutcomeLabel(outcome: string): string {
+  const key = OUTCOME_KEY[outcome as keyof typeof OUTCOME_KEY];
+  return key ? t(`integrations.callOutcome.${key}`) : outcome;
+}
 
 export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+  const num = (v: number, digits: number) => v.toLocaleString(intlLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  if (n < 1024) return t('integrations.size.bytes', { n: num(n, 0) });
+  if (n < 1024 * 1024) return t('integrations.size.kb', { n: num(Math.round(n / 1024), 0) });
+  return t('integrations.size.mb', { n: num(n / (1024 * 1024), n < 10 * 1024 * 1024 ? 1 : 0) });
 }
 
 /** 75 → "1:15", 3725 → "1:02:05". */
@@ -53,7 +59,7 @@ export function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error(`Could not read “${file.name}”`));
+    reader.onerror = () => reject(new Error(t('integrations.readError', { name: file.name })));
     reader.readAsDataURL(file);
   });
 }
