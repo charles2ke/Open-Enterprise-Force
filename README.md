@@ -6,6 +6,59 @@ metadata-driven core. AI agents work through the same permissions, approvals and
 titoForce takes ideas from Salesforce, Microsoft Dynamics 365, HubSpot, monday.com and Workday. It is an early
 project (v0.1), not a drop-in replacement for any of them. See [What is not there yet](#what-is-not-there-yet).
 
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/sales-home.png"><img src="docs/screenshots/sales-home.png"
+        alt="The Sales home page with pipeline dashboards, open tasks and approvals"></a><br>
+      <b>Sales home</b>: dashboards, open tasks and approvals.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/japanese.png"><img src="docs/screenshots/japanese.png"
+        alt="The opportunity Kanban board with the interface in Japanese"></a><br>
+      <b>Six languages</b>: the opportunity board in Japanese.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/collaboration.png"><img src="docs/screenshots/collaboration.png"
+        alt="An edit form showing that someone else changed the same field, with both values and a choice of which to keep"></a><br>
+      <b>Real-time collaboration</b>: someone else changed the field you were editing, so you choose which value to keep.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/page-layout-editor.png"><img src="docs/screenshots/page-layout-editor.png"
+        alt="The page layout editor with a layout assigned to the Marketing role, the list of fields and the record header"></a><br>
+      <b>Page layout editor</b>: drag fields into sections and give a team its own layout.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/sandbox-deploy.png"><img src="docs/screenshots/sandbox-deploy.png"
+        alt="Deploying a sandbox: new fields, a page layout, translations and a sharing rule selected for production"></a><br>
+      <b>Sandboxes</b>: choose which changes made in a sandbox to deploy to production.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/translations.png"><img src="docs/screenshots/translations.png"
+        alt="Setup Translations page with the Spanish labels of opportunity fields"></a><br>
+      <b>Translations</b>: replace the built-in translations or translate your own labels.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/sign-up.png"><img src="docs/screenshots/sign-up.png"
+        alt="The Create your organization page"></a><br>
+      <b>Organizations</b>: with sign-up turned on, anyone can create an organization, which gets its own database.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/mobile.png"><img src="docs/screenshots/mobile.png"
+        alt="Three phone screens: the Sales home, an account and the navigation drawer"></a><br>
+      <b>Mobile</b>: the web app on a phone, which also runs as iOS and Android apps.
+    </td>
+  </tr>
+</table>
+
 ## Features
 
 ### Platform (Salesforce-style metadata)
