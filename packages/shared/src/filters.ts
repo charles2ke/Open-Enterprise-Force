@@ -114,9 +114,18 @@ export function matchesRule(rule: FilterRule, values: Record<string, unknown>, o
   let expected = rule.value;
   if (expected === 'CURRENT_USER') expected = opts.currentUserId ?? null;
   const type = opts.types?.[rule.field];
+  if ((type === 'checkbox' || type === 'date' || type === 'datetime') && Array.isArray(expected) && !isBlank(expected)) {
+    expected = expected.find((v) => !isBlank(v));
+  }
 
   if (rule.op === 'is_empty') return isBlank(actual);
   if (rule.op === 'is_not_empty') return !isBlank(actual);
+
+  if (type === 'checkbox' && (rule.op === 'eq' || rule.op === 'neq') && !isBlank(expected)) {
+    const b = expected === true || expected === 'true' || expected === 1 || expected === '1';
+    const equal = (actual === true || actual === 'true' || actual === 1 || actual === '1') === b;
+    return rule.op === 'eq' ? equal : !equal;
+  }
 
   if (Array.isArray(actual) || type === 'multipicklist') {
     const arr = (Array.isArray(actual) ? actual : isBlank(actual) ? [] : [actual]).map(norm);
@@ -135,7 +144,9 @@ export function matchesRule(rule: FilterRule, values: Record<string, unknown>, o
     }
   }
 
-  const range = (type === undefined || type === 'date' || type === 'datetime') ? resolveDateLiteral(expected, opts.now) : null;
+  const range = (type === undefined || type === 'date' || type === 'datetime')
+    ? resolveDateLiteral(expected, opts.now) ?? ((type === 'date' || type === 'datetime') && typeof expected === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(expected) ? { start: expected, end: expected } : null)
+    : null;
   if (range) {
     if (isBlank(actual)) return rule.op === 'neq';
     const v = String(actual);

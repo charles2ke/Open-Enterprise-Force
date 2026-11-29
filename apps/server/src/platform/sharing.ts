@@ -127,7 +127,11 @@ export class SharingService {
         } catch {
           continue; // criteria on deleted fields share nothing
         }
-        if (matchesFilter(rule.criteria, values, { types: fieldTypes(this.metadata, object), currentUserId: principal.userId })) return true;
+        const types = fieldTypes(this.metadata, object);
+        for (const field of this.metadata.get(object)?.fields ?? []) {
+          if (field.type === 'formula' && field.formulaType === 'checkbox') types[field.apiName] = 'checkbox';
+        }
+        if (matchesFilter(rule.criteria, values, { types, currentUserId: principal.userId })) return true;
       }
     }
     return false;

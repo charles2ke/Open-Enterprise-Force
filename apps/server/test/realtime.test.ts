@@ -256,6 +256,63 @@ describe('realtime messages', () => {
     }
   });
 
+  it('uses SQL date and checkbox equality for unshare and delete notifications', async () => {
+    await s.users.upsertRole({
+      id: 'filter_rep',
+      name: 'Filter Rep',
+      description: '',
+      permissions: { setup: false, viewSensitive: false, manageAutomations: false, manageAgents: false, objects: { account: { read: 'own', create: true, edit: 'own', delete: 'own' } } },
+    });
+    await s.users.createUser({ email: 'filter@titoforce.example', name: 'Filter Rep', roleId: 'filter_rep', password: 'titoforce' });
+    sessions.filter = await signIn('filter');
+    await s.metadata.addField('account', { apiName: 'realtime_date', label: 'Realtime Date', type: 'datetime' });
+    await s.metadata.addField('account', { apiName: 'realtime_check', label: 'Realtime Check', type: 'checkbox' });
+
+    const rep = await connectAs('filter');
+    const request = async (method: 'POST' | 'PATCH' | 'DELETE', url: string, fields?: Record<string, unknown>) => {
+      const res = await app.inject({ method, url, headers: { cookie: sessions.maria!.cookie, ...(fields ? { 'content-type': 'application/json' } : {}) }, payload: fields ? JSON.stringify({ fields }) : undefined });
+      expect(res.statusCode, res.body).toBeLessThan(300);
+      await s.realtime.flush();
+      return res.json().record?.id as string;
+    };
+    for (const [field, value, matching, other] of [
+      ['realtime_date', '2024-01-15', '2024-01-15T12:00:00.000Z', '2024-01-16T12:00:00.000Z'],
+      ['realtime_check', 1, true, false],
+      ['realtime_check', '1', true, false],
+    ] as const) {
+      for (const op of ['eq', 'neq'] as const) {
+        const rule = await s.sharing.create({
+          object: 'account', name: `Realtime ${field} ${op} ${value}`, description: '', type: 'criteria', ownerRoles: [],
+          criteria: { match: 'all', rules: [{ field, op, value }] }, shareWith: ['filter_rep'], access: 'read', active: true,
+        });
+        try {
+          const visible = op === 'eq' ? matching : other;
+          const hidden = op === 'eq' ? other : matching;
+          const create = (v: unknown) => request('POST', '/api/records/account', { name: 'Filter parity', [field]: v });
+          const unshared = await create(visible);
+          const deleted = await create(visible);
+          const hiddenUpdate = await create(hidden);
+          const hiddenDelete = await create(hidden);
+          for (const [id, status] of [[unshared, 200], [deleted, 200], [hiddenUpdate, 404], [hiddenDelete, 404]] as const) {
+            const res = await app.inject({ method: 'GET', url: `/api/records/account/${id}`, headers: { cookie: sessions.filter!.cookie } });
+            expect(res.statusCode, res.body).toBe(status);
+          }
+          await request('PATCH', `/api/records/account/${unshared}`, { [field]: hidden });
+          await request('DELETE', `/api/records/account/${deleted}`);
+          await request('PATCH', `/api/records/account/${hiddenUpdate}`, { phone: '555-0199' });
+          await request('DELETE', `/api/records/account/${hiddenDelete}`);
+          await rep.sync();
+          const events = rep.messages.flatMap((m) => m.type === 'records' ? m.ids.map((id) => [m.action, id]) : []);
+          expect(events.filter(([, id]) => [unshared, deleted, hiddenUpdate, hiddenDelete].includes(id!))).toEqual([
+            ['created', unshared], ['created', deleted], ['updated', unshared], ['deleted', deleted],
+          ]);
+        } finally {
+          await s.sharing.delete(rule.id);
+        }
+      }
+    }
+  });
+
   it('show who is viewing and editing a record, to people who can read it', async () => {
     const accountId = (await s.db.get<{ id: string }>("SELECT id FROM records WHERE object_api_name = 'account' ORDER BY id LIMIT 1"))!.id;
     const maria = await connectAs('maria');
