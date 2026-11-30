@@ -4,18 +4,28 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { assertSetup } from '../platform/principal.ts';
 import { SsoError } from '../platform/sso.ts';
 import type { Services } from '../services.ts';
+import { DEFAULT_TENANT_ID } from '../tenancy/locator.ts';
 import { AppError, RateLimiter } from '../util.ts';
 import { sessionCookieOptions } from './auth.ts';
-import { auth, params, parse, principalOf, query, SESSION_COOKIE } from './http.ts';
+import { auth, inOrganization, params, parse, principalOf, query, sessionCookieName, tenantOf } from './http.ts';
 import * as schemas from './schemas.ts';
 
-/** Ties a sign-in to the browser that started it. */
-const FLOW_COOKIE = 'tf_sso';
-const FLOW_COOKIE_PATH = '/api/auth/sso';
+/**
+ * Ties a sign-in to the browser that started it; each organization has its own. The path is `/` because callbacks of
+ * organizations addressed by path arrive at `/org/<slug>/api/auth/sso/...`.
+ */
+const flowCookie = (req: FastifyRequest) => (tenantOf(req).id === DEFAULT_TENANT_ID ? 'tf_sso' : `tf_sso_${tenantOf(req).id}`);
+const FLOW_COOKIE_PATH = '/';
 
-/** Public address of titoForce as seen by browsers and identity providers. */
+/**
+ * Public address of the request's organization as seen by browsers and identity providers: TITO_PUBLIC_URL (made
+ * per organization, see tenancy/urls.ts), else the request's own address, with `/org/<slug>` unless the host names it.
+ */
 export function publicBaseUrl(s: Services, req: FastifyRequest): string {
-  return s.config.publicUrl ?? `${req.protocol}://${req.host}`;
+  if (s.config.publicUrl) return s.config.publicUrl;
+  const origin = `${req.protocol}://${req.host}`;
+  const tenant = req.tenant;
+  return tenant && tenant.id !== DEFAULT_TENANT_ID && req.tenantSource !== 'host' ? `${origin}/org/${tenant.slug}` : origin;
 }
 
 /** Where to go after signing in: a path on this site only, so sign-in links cannot send users elsewhere. */
@@ -38,14 +48,14 @@ export function ssoRoutes(app: FastifyInstance, s: Services): void {
   function fail(req: FastifyRequest, reply: FastifyReply, err: unknown) {
     const reason = err instanceof SsoError ? err.reason : 'failed';
     req.log.warn({ provider: params(req).id, reason, err: err instanceof Error ? err.message : String(err) }, 'single sign-on failed');
-    reply.clearCookie(FLOW_COOKIE, { path: FLOW_COOKIE_PATH });
-    return reply.redirect(`/login?sso_error=${reason}`, 303);
+    reply.clearCookie(flowCookie(req), { path: FLOW_COOKIE_PATH });
+    return reply.redirect(inOrganization(req, `/login?sso_error=${reason}`), 303);
   }
 
-  async function signIn(reply: FastifyReply, result: { userId: string; next: string }) {
-    reply.setCookie(SESSION_COOKIE, await s.users.createSession(result.userId), sessionCookieOptions(s.config));
-    reply.clearCookie(FLOW_COOKIE, { path: FLOW_COOKIE_PATH });
-    return reply.redirect(result.next, 303);
+  async function signIn(req: FastifyRequest, reply: FastifyReply, result: { userId: string; next: string }) {
+    reply.setCookie(sessionCookieName(tenantOf(req).id), await s.users.createSession(result.userId), sessionCookieOptions(s.config));
+    reply.clearCookie(flowCookie(req), { path: FLOW_COOKIE_PATH });
+    return reply.redirect(inOrganization(req, result.next), 303);
   }
 
   // The sign-in page links here; the browser is sent on to the identity provider.
@@ -54,7 +64,7 @@ export function ssoRoutes(app: FastifyInstance, s: Services): void {
       if (!starts.hit(req.ip)) throw new SsoError('rate_limited');
       const cookie = randomBytes(32).toString('base64url');
       const url = await s.sso.start(params(req).id, publicBaseUrl(s, req), safeNext(query(req).next), cookie);
-      reply.setCookie(FLOW_COOKIE, cookie, { path: FLOW_COOKIE_PATH, httpOnly: true, sameSite: 'lax', secure: s.config.secureCookies, maxAge: 600 });
+      reply.setCookie(flowCookie(req), cookie, { path: FLOW_COOKIE_PATH, httpOnly: true, sameSite: 'lax', secure: s.config.secureCookies, maxAge: 600 });
       return reply.redirect(url, 302);
     } catch (err) {
       return fail(req, reply, err);
@@ -64,7 +74,7 @@ export function ssoRoutes(app: FastifyInstance, s: Services): void {
   // OpenID Connect redirect URI.
   app.get('/api/auth/sso/:id/callback', { config: { public: true } }, async (req, reply) => {
     try {
-      return await signIn(reply, await s.sso.oidcCallback(params(req).id, query(req), req.cookies[FLOW_COOKIE]));
+      return await signIn(req, reply, await s.sso.oidcCallback(params(req).id, query(req), req.cookies[flowCookie(req)]));
     } catch (err) {
       return fail(req, reply, err);
     }
@@ -83,7 +93,7 @@ export function ssoRoutes(app: FastifyInstance, s: Services): void {
         const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
         const token = await s.sso.samlResponse(params(req).id, String(body.SAMLResponse ?? ''), String(body.RelayState ?? ''));
         // A top-level GET carries our SameSite=Lax cookie, so the sign-in finishes in the browser that started it.
-        return reply.redirect(`/api/auth/sso/complete?token=${encodeURIComponent(token)}`, 303);
+        return reply.redirect(inOrganization(req, `/api/auth/sso/complete?token=${encodeURIComponent(token)}`), 303);
       } catch (err) {
         return fail(req, reply, err);
       }
@@ -92,7 +102,7 @@ export function ssoRoutes(app: FastifyInstance, s: Services): void {
 
   app.get('/api/auth/sso/complete', { config: { public: true } }, async (req, reply) => {
     try {
-      return await signIn(reply, await s.sso.completeSaml(String(query(req).token ?? ''), req.cookies[FLOW_COOKIE]));
+      return await signIn(req, reply, await s.sso.completeSaml(String(query(req).token ?? ''), req.cookies[flowCookie(req)]));
     } catch (err) {
       return fail(req, reply, err);
     }

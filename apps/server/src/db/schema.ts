@@ -38,12 +38,14 @@ export const TABLES = [
   'calls',
   'calendar_events',
   'calendar_feeds',
+  'page_layouts',
+  'translations',
   'schema_migrations',
 ] as const;
 
 // Portable DDL: TEXT ids, ISO-8601 timestamps stored as TEXT, INTEGER booleans.
 // Record payloads use JSON (TEXT in SQLite, JSONB in PostgreSQL).
-const MIGRATIONS: { version: number; statements: (jsonType: string, dialect: Dialect) => string[] }[] = [
+const MIGRATIONS: Migration[] = [
   {
     version: 1,
     statements: (json) => [
@@ -450,29 +452,76 @@ const MIGRATIONS: { version: number; statements: (jsonType: string, dialect: Dia
       )`,
     ],
   },
+  {
+    // Page layouts, translations and each user's language (version 3 on the unreleased platform branch).
+    version: 5,
+    statements: () => [
+      `CREATE TABLE page_layouts (
+        id TEXT PRIMARY KEY,
+        object_api_name TEXT NOT NULL,
+        name TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        definition TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX idx_page_layouts_object ON page_layouts (object_api_name)`,
+      `CREATE TABLE translations (
+        locale TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (locale, key)
+      )`,
+      `ALTER TABLE users ADD COLUMN locale TEXT`,
+    ],
+  },
 ];
 
-export async function migrate(db: Db): Promise<void> {
-  await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`);
-  const applied = new Set((await db.all<{ version: number }>('SELECT version FROM schema_migrations')).map((r) => Number(r.version)));
-  const jsonType = db.dialect === 'postgres' ? 'JSONB' : 'TEXT';
-  // Version 3 existed independently on the security branch before integrations reached main.
-  if (applied.has(3) && !applied.has(4)) {
-    const table = db.dialect === 'postgres'
-      ? await db.get("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'attachments'")
-      : await db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'attachments'");
-    if (!table) {
-      const integration = MIGRATIONS.find((m) => m.version === 3)!;
-      await db.transaction(async (tx) => {
-        for (const stmt of integration.statements(jsonType, db.dialect)) await tx.exec(stmt);
-      });
-    }
+export type Migration = { version: number; statements: (jsonType: string, dialect: Dialect) => string[] };
+
+async function tableExists(db: Db, name: string): Promise<boolean> {
+  const row =
+    db.dialect === 'postgres'
+      ? await db.get('SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?', [name])
+      : await db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [name]);
+  return !!row;
+}
+
+/**
+ * Version 3 also existed on two unreleased branches: the security branch (now version 4, which only creates missing
+ * tables) and the platform branch (now version 5). Databases created there get the integration tables of version 3,
+ * and the platform branch's are marked as having version 5.
+ */
+async function reconcileBranchMigrations(db: Db, applied: Set<number>, jsonType: string): Promise<void> {
+  if (!applied.has(3) || applied.has(4)) return;
+  if (!(await tableExists(db, 'attachments'))) {
+    const integration = MIGRATIONS.find((m) => m.version === 3)!;
+    await db.transaction(async (tx) => {
+      for (const stmt of integration.statements(jsonType, db.dialect)) await tx.exec(stmt);
+    });
   }
-  for (const m of [...MIGRATIONS].sort((a, b) => a.version - b.version)) {
+  if (!applied.has(5) && (await tableExists(db, 'page_layouts'))) {
+    await db.run('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)', [5, new Date().toISOString()]);
+    applied.add(5);
+  }
+}
+
+/** Applies pending migrations, each in its own transaction, recording them in `table`. */
+export async function runMigrations(db: Db, migrations: Migration[], table: string): Promise<void> {
+  await db.exec(`CREATE TABLE IF NOT EXISTS ${table} (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`);
+  const applied = new Set((await db.all<{ version: number }>(`SELECT version FROM ${table}`)).map((r) => Number(r.version)));
+  const jsonType = db.dialect === 'postgres' ? 'JSONB' : 'TEXT';
+  if (migrations === MIGRATIONS) await reconcileBranchMigrations(db, applied, jsonType);
+  for (const m of [...migrations].sort((a, b) => a.version - b.version)) {
     if (applied.has(m.version)) continue;
     await db.transaction(async (tx) => {
       for (const stmt of m.statements(jsonType, db.dialect)) await tx.exec(stmt);
-      await tx.run('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)', [m.version, new Date().toISOString()]);
+      await tx.run(`INSERT INTO ${table} (version, applied_at) VALUES (?, ?)`, [m.version, new Date().toISOString()]);
     });
   }
+}
+
+export function migrate(db: Db): Promise<void> {
+  return runMigrations(db, MIGRATIONS, 'schema_migrations');
 }

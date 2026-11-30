@@ -48,7 +48,14 @@ export class ProviderError extends AppError {
 
 export const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-export const redirectUri = (cfg: IntegrationsConfig, provider: OAuthProvider): string => `${cfg.publicUrl}/api/integrations/oauth/${provider}/callback`;
+/** The organization that started a sign-in, from its state (see `AccountService.startOAuth`). */
+export function stateOrganization(state: string): string | null {
+  const m = /^([a-z0-9]{1,24})\./.exec(state);
+  return m ? m[1]! : null;
+}
+
+/** One address for all organizations (registered once with the provider); the `state` names the organization. */
+export const redirectUri = (cfg: IntegrationsConfig, provider: OAuthProvider): string => `${cfg.serverUrl}/api/integrations/oauth/${provider}/callback`;
 
 function endpoints(cfg: IntegrationsConfig, provider: OAuthProvider) {
   if (provider === 'google') {

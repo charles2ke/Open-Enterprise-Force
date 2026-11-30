@@ -6,6 +6,59 @@ metadata-driven core. AI agents work through the same permissions, approvals and
 titoForce takes ideas from Salesforce, Microsoft Dynamics 365, HubSpot, monday.com and Workday. It is an early
 project (v0.1), not a drop-in replacement for any of them. See [What is not there yet](#what-is-not-there-yet).
 
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/sales-home.png"><img src="docs/screenshots/sales-home.png"
+        alt="The Sales home page with pipeline dashboards, open tasks and approvals"></a><br>
+      <b>Sales home</b>: dashboards, open tasks and approvals.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/japanese.png"><img src="docs/screenshots/japanese.png"
+        alt="The opportunity Kanban board with the interface in Japanese"></a><br>
+      <b>Six languages</b>: the opportunity board in Japanese.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/collaboration.png"><img src="docs/screenshots/collaboration.png"
+        alt="An edit form showing that someone else changed the same field, with both values and a choice of which to keep"></a><br>
+      <b>Real-time collaboration</b>: someone else changed the field you were editing, so you choose which value to keep.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/page-layout-editor.png"><img src="docs/screenshots/page-layout-editor.png"
+        alt="The page layout editor with a layout assigned to the Marketing role, the list of fields and the record header"></a><br>
+      <b>Page layout editor</b>: drag fields into sections and give a team its own layout.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/sandbox-deploy.png"><img src="docs/screenshots/sandbox-deploy.png"
+        alt="Deploying a sandbox: new fields, a page layout, translations and a sharing rule selected for production"></a><br>
+      <b>Sandboxes</b>: choose which changes made in a sandbox to deploy to production.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/translations.png"><img src="docs/screenshots/translations.png"
+        alt="Setup Translations page with the Spanish labels of opportunity fields"></a><br>
+      <b>Translations</b>: replace the built-in translations or translate your own labels.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/sign-up.png"><img src="docs/screenshots/sign-up.png"
+        alt="The Create your organization page"></a><br>
+      <b>Organizations</b>: with sign-up turned on, anyone can create an organization, which gets its own database.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/mobile.png"><img src="docs/screenshots/mobile.png"
+        alt="Three phone screens: the Sales home, an account and the navigation drawer"></a><br>
+      <b>Mobile</b>: the web app on a phone, which also runs as iOS and Android apps.
+    </td>
+  </tr>
+</table>
+
 ## Features
 
 ### Platform (Salesforce-style metadata)
@@ -19,6 +72,10 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
   - Inline editing and field sections.
   - Related lists with quick create.
   - An activity composer and a unified timeline of activities, field history and AI actions.
+- **Page layouts**, edited with drag and drop in Setup (_Objects_ → an object → _Page layouts_).
+  - Drag fields into sections of one or two columns, and arrange the sections, the highlights in the record header
+    and the related lists. Buttons and menus do the same without dragging, for keyboards and touch screens.
+  - Assign a layout to roles; everyone else gets the object's default layout. Record pages and edit forms follow it.
 - **List views**: table, Kanban board (drag to change stage), calendar and timeline (Gantt-style).
   - Saved views with filters and sorting.
   - Search, bulk edit, and CSV import and export.
@@ -34,6 +91,41 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
   - Setup, automation and agent administration permissions.
 - **Apps**: each app has its own navigation, home page and dashboard. Five are included: Sales, Service, Marketing,
   Work and People.
+
+### Organizations, sandboxes and collaboration
+
+- **Multi-tenancy**: one server can host many organizations. Each has its own database (a SQLite file or a
+  PostgreSQL schema), with its own users, configuration and records.
+  - People enter their organization's ID on the sign-in page, or use its own address: a subdomain when
+    `TITO_BASE_DOMAIN` is set, otherwise one starting with `/org/<ID>`. See [Organizations](#organizations).
+  - With `TITO_ALLOW_SIGNUP=true`, anyone can create an organization and becomes its administrator. Operators manage
+    organizations with `npm run orgs` (`list`, `create`, `suspend`, `resume` and `delete`).
+  - A single-organization install works as before: its organization keeps using `TITO_DATABASE_URL`.
+- **Sandboxes**: copies of an organization for building and testing changes, in Setup → _Sandboxes_ (up to 10).
+  - _Developer_ sandboxes copy the configuration and users. _Full copy_ sandboxes also copy every record and its
+    history. Refreshing a sandbox copies production again.
+  - **Deploy** compares a sandbox with production component by component: objects and fields, page layouts,
+    translations, apps, automations, approval processes, agents, reports, dashboards, roles (with their field
+    permissions) and sharing rules. You choose what to copy to production, and every deployment is recorded.
+- **Real-time collaboration**: pages update as soon as someone changes a record, a notification arrives or an
+  administrator changes the configuration.
+  - Record pages show who else is viewing the record and which field someone is editing. Only people who can read the
+    record see who is viewing it, and a field's name is only shown to people who can see that field.
+  - Editing a record, in its edit form or inline, never silently overwrites someone else's changes. Their changes to
+    other fields are merged into your open form. If you both changed the same field, whoever saves second sees both
+    values and chooses which one to keep.
+
+### Languages and mobile
+
+- **Six languages**: the interface is available in English, Spanish, French, German, Portuguese (Brazil) and
+  Japanese. Everyone picks a language in _My settings_ (by default, the browser's), and dates, numbers and
+  currencies follow it.
+- **Translations** (Setup → _Translations_) translate the labels of objects, fields, picklist values, page layout
+  sections and apps. Standard objects and apps come with built-in translations, which you can replace.
+- **Mobile**: the layout adapts to phones and tablets. On small screens, the navigation moves into a drawer.
+  - Browsers can **install titoForce as an app** (a progressive web app). Installed, it opens without a connection
+    and shows a retry message until the server is reachable. Data is never stored offline.
+  - **iOS and Android apps** wrap the same web app with Capacitor. See [Mobile apps](#mobile-apps).
 
 ### Business modules
 
@@ -146,7 +238,14 @@ is `titoforce`.
 
 For development, `npm run dev` starts the API with auto-restart and the Vite dev server on http://localhost:5173,
 which forwards `/api` requests to the API on `TITO_PORT`. Set `TITO_WEB_PORT` to run Vite on another port. Run
-`npm run db:reset` to delete the local database and start over.
+`npm run db:reset` to delete the local database, and those of any other organizations, and start over.
+
+To try a second organization, create one with demo data, then enter its ID (`acme`) on the sign-in page. The
+command prints the administrator's generated password.
+
+```bash
+npm run orgs -- create acme --name "Acme Inc" --admin-email ada@acme.example --demo
+```
 
 ## Configuration
 
@@ -160,14 +259,45 @@ take precedence. [`.env.example`](.env.example) documents every server option. T
 | `TITO_SEED_DEMO`                          | `true` unless `NODE_ENV=production`                        | Load the demo company on first start                                                   |
 | `TITO_ADMIN_EMAIL`, `TITO_ADMIN_PASSWORD` | `admin@titoforce.example`, `titoforce` (demo) or generated | First administrator, created on first start only. A generated password is printed once |
 | `TITO_TRUST_PROXY`                        | `false`                                                    | Set to `true` only when direct server access is blocked and trusted proxies overwrite client-supplied forwarding headers |
-| `TITO_PUBLIC_URL`                         | the address of each request                                | Public address of titoForce, such as `https://crm.example.com`, used in single sign-on URLs |
+| `TITO_PUBLIC_URL`                         | the address of each request                                | Public address of titoForce, such as `https://crm.example.com`, used in single sign-on URLs. With several organizations, the default organization's address: see [Organizations](#organizations) |
 | `TITO_SECRET_KEY`                         | none                                                       | Encrypts two-factor secrets and SSO client secrets stored in the database. Keep it stable: changing or removing it makes stored secrets unreadable |
+| `TITO_ALLOW_SIGNUP`                       | `false`                                                    | Let anyone create an organization on the sign-up page                                  |
+| `TITO_BASE_DOMAIN`                        | none                                                       | Organizations by subdomain: with `crm.example.com`, `acme.crm.example.com` is organization `acme` |
+| `TITO_CORS_ORIGINS`                       | none                                                       | Origins that may call the API, such as the [mobile apps](#mobile-apps)                 |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL`       | none, `https://api.openai.com/v1`                          | OpenAI or any OpenAI-compatible endpoint                                               |
 | `ANTHROPIC_API_KEY`                       | none                                                       | Anthropic                                                                              |
 | `TITO_AI_PROVIDER`, `TITO_AI_MODEL`       | auto-detected, see [AI providers](#ai-providers)           | Choose `openai`, `anthropic` or `offline`, and the model                               |
 
 To store the SQLite database elsewhere, use an absolute path. Relative paths resolve from the server's working
 directory, which is `apps/server` under the npm scripts.
+
+### Organizations
+
+Each organization has an ID, such as `acme`, that appears in its addresses:
+
+- With `TITO_BASE_DOMAIN=crm.example.com`, organization `acme` is at `https://acme.crm.example.com`. DNS and the TLS
+  certificate must cover the subdomains (`*.crm.example.com`).
+- Otherwise, organizations share the server's address, and people enter their organization's ID on the sign-in page.
+  Addresses starting with `/org/<ID>` open a given organization: `https://crm.example.com/org/acme/settings` opens
+  _My settings_ in `acme`.
+- API clients can also name the organization with the `X-Tito-Org` header or the `org` query parameter.
+
+Addresses given to other systems name the organization the same way. `TITO_PUBLIC_URL` is the default organization's
+address, and other organizations, sandboxes included, add `/org/<ID>` to it or use their subdomain:
+
+- **Single sign-on**: register each organization's own redirect URI, or SAML addresses, with its identity provider.
+  Setup → _Single sign-on_ shows them. A sandbox copies production's providers, but they only work in the sandbox
+  once the identity provider accepts the sandbox's addresses too.
+- **Calendar links**, and links to records in calendar invitations, include the organization.
+- **Google and Microsoft** are the exception: every organization uses the default organization's redirect URIs, so
+  they are registered once. Each sign-in then returns to the organization it started from.
+
+The SMTP relay (`TITO_SMTP_URL`) and the Twilio number belong to the server's operator, so only the default
+organization uses them. In other organizations, people send email through the mailboxes they connect, and phone calls
+are not available.
+
+The default organization's mailboxes and calendars sync in the background all the time. Those of other organizations
+sync while the organization is in use: from its first request until nobody has used it for 10 minutes.
 
 ### AI providers
 
@@ -235,7 +365,35 @@ and calendars, and add their phone number, in **My settings**.
 
 SQLite (built into Node.js) is the default. For PostgreSQL, set `TITO_DATABASE_URL=postgres://…`. The schema is
 created on first start, and the same migrations run on both databases. On PostgreSQL, `npm run db:reset` drops every
-titoForce table, so it only runs when confirmed: `npm run db:reset -- --yes`.
+titoForce table and organization schema, so it only runs when confirmed: `npm run db:reset -- --yes`.
+
+## Mobile apps
+
+**Installable web app.** Production builds (`npm run build`) include a web app manifest and a service worker, so
+browsers can install titoForce: _Install app_ in Chrome and Edge, or _Share_ → _Add to Home Screen_ in Safari on iOS.
+The service worker caches the app itself, never API data.
+
+**iOS and Android apps.** `apps/mobile` packages the web app with [Capacitor](https://capacitorjs.com). The native
+projects are generated on your machine rather than committed. Building them needs Android Studio, or Xcode on macOS.
+
+```bash
+npm run build              # in the repository root: build the web app
+cd apps/mobile
+npx cap add android        # once (or: npx cap add ios)
+npm run assets             # app icons and splash screens from apps/mobile/assets
+npm run sync               # after each change to the web app: rebuild it and copy it into the native projects
+npm run android            # open the project in Android Studio (or: npm run ios, for Xcode)
+```
+
+Before publishing your own build, change `appId` and `appName` in `apps/mobile/capacitor.config.json`.
+
+On first launch, the app asks for the server's address, then shows the usual sign-in page. The server must:
+
+- use **HTTPS** with a trusted certificate, because iOS and Android block plain HTTP by default;
+- allow the apps' origins: `TITO_CORS_ORIGINS=capacitor://localhost,https://localhost` (iOS, Android).
+
+The apps send bearer tokens instead of cookies, and keep a separate session for each organization. Single sign-on is
+not available in the apps yet: people sign in with their password, and their two-factor code if they use one.
 
 ## Architecture
 
@@ -243,17 +401,21 @@ titoForce table, so it only runs when confirmed: `npm run db:reset -- --yes`.
 apps/
   server/   Fastify API (Node.js, native TypeScript)
     src/db/          SQLite and PostgreSQL adapters, schema and versioned migrations
-    src/routes/      HTTP API routes
+    src/tenancy/     organizations and sandboxes: a database for each, copies and deployments
+    src/routes/      HTTP API routes, and the WebSocket for real-time updates
     src/platform/    metadata, records, query builder, users and roles, sharing rules, two-factor
-                     authentication, single sign-on (OIDC, SAML), list views, CSV import, notifications
+                     authentication, single sign-on (OIDC, SAML), list views, page layouts, translations,
+                     CSV import, notifications, real-time updates
     src/automation/  automation engine, actions, approval processes
     src/analytics/   reports, dashboards
     src/ai/          agent runtime, tools, providers (OpenAI-compatible, Anthropic), offline rules engine
     src/modules/     lead conversion, forecast, org chart, web forms
     src/integrations/ email (Gmail, Microsoft Graph, IMAP/SMTP), calendar sync and links, Twilio calls, files
     src/seed/        standard objects, roles, apps, agents and the demo company
-    src/cli/         database reset (`npm run db:reset`)
-  web/      React 19, Vite, Tailwind CSS 4, TanStack Query, Recharts
+    src/i18n/        built-in translations of the standard objects and apps
+    src/cli/         database reset (`npm run db:reset`) and organizations (`npm run orgs`)
+  web/      React 19, Vite, Tailwind CSS 4, TanStack Query, Recharts; interface text in src/i18n/messages/
+  mobile/   Capacitor project for the iOS and Android apps
 packages/
   shared/   types and pure logic shared by server and web (formulas, filters, validation)
 scripts/    development runner (`npm run dev`)
@@ -266,6 +428,16 @@ e2e/        Playwright end-to-end tests
   - Formula and roll-up fields are calculated by the platform.
 - **Every write goes through one service.** People, automations, approvals and agents all use it, so validation,
   security, field history, automations and timeline entries apply the same way everywhere.
+  - An update can name the version it started from (`expectedUpdatedAt`). If someone has changed the same fields
+    since, it is refused with their changes; changes to other fields go through.
+  - After each change, the server tells the connected users who can read the record, sending only its ID. Their
+    browsers then reload what they show.
+- **Each organization has its own database.** On SQLite it is a file in a folder next to the main database
+  (`titoforce-orgs/` for `titoforce.db`); on PostgreSQL, a schema in the same database.
+  - The default organization uses `TITO_DATABASE_URL` itself, which also lists the other organizations.
+  - A request's organization comes from an `/org/<ID>` path prefix, the `X-Tito-Org` header or `org` query
+    parameter, its subdomain (with `TITO_BASE_DOMAIN`), or its bearer token. Databases unused for 10 minutes are
+    closed and reopened on the next request.
 - **Agents run as background jobs.** The API returns a run ID straight away and the UI polls for the result. Runs
   are capped at a fixed number of model steps and tool calls, and automation chains have a depth limit, so agents
   and automations cannot trigger each other forever.
@@ -275,9 +447,12 @@ e2e/        Playwright end-to-end tests
 ```bash
 npm run typecheck   # all workspaces, plus scripts and e2e
 npm test            # unit and integration tests (shared + server, in-memory SQLite)
+npm run i18n:check  # translations: placeholders, plural forms and no empty messages
 npm run e2e         # builds the web app, then runs Playwright against a fresh demo database
 ```
 
+- **Translations**: the typecheck makes sure every language has the same messages as English (in
+  `apps/web/src/i18n/messages/`). `npm run i18n:check` checks what types cannot.
 - **Browsers**: end-to-end tests need a browser. Install one with `npx playwright install chromium`, or set
   `PW_CHANNEL=chrome` to use an installed Google Chrome. Named screenshots of key screens are written to
   `e2e/screenshots/`.
@@ -287,8 +462,8 @@ npm run e2e         # builds the web app, then runs Playwright against a fresh d
 - **Integrations** are tested without the real providers. Server tests replace Google, Microsoft and Twilio with a
   mocked `fetch`, and mail servers with fakes. End-to-end tests use a local SMTP relay, a local calendar server and
   webhooks signed like Twilio's (`e2e/fakes.ts`).
-- **CI**: GitHub Actions runs typechecks and tests on Node 24 and 26, the server tests on PostgreSQL 17, and the
-  Playwright suite. Screenshots and the Playwright report are uploaded as artifacts.
+- **CI**: GitHub Actions runs typechecks, the translation check and tests on Node 24 and 26, the server tests on
+  PostgreSQL 17, and the Playwright suite. Screenshots and the Playwright report are uploaded as artifacts.
 
 ## Security notes
 
@@ -309,7 +484,8 @@ npm run e2e         # builds the web app, then runs Playwright against a fresh d
   - **Sign-ins must start in titoForce.** SAML sign-ins started at the identity provider are not accepted, and
     signing out does not sign out of the identity provider.
   - **Public address:** set `TITO_PUBLIC_URL` when titoForce runs behind a proxy, so the addresses registered with the
-    identity provider match.
+    identity provider match. Each organization, sandboxes included, has its own addresses (see
+    [Organizations](#organizations)).
 - **Field permissions and sharing** apply everywhere records are read or changed: the API, search, reports, list
   views, related lists, exports and agents. Roles with Setup access ignore field permissions. Changes to roles,
   objects and fields are rejected when they would show a role a hidden value through a record name, a formula or a
@@ -318,6 +494,19 @@ npm run e2e         # builds the web app, then runs Playwright against a fresh d
   owner, or a role that can read and edit all records of the object, can change a record's owner.
 - **Secrets at rest:** set `TITO_SECRET_KEY` to encrypt two-factor secrets and SSO client secrets in the database.
   Without it they are stored unencrypted, and a production server logs a warning at startup.
+- **Organizations are separated by database.** Users, sessions and records live in each organization's own
+  database, so a session only works in the organization where it was created.
+- **Sign-up is off by default.** With `TITO_ALLOW_SIGNUP=true`, anyone who can reach the server can create an
+  organization, and with it a database. Sign-ups are limited to 10 per client IP per hour.
+- **Sandboxes copy production's users, including their password hashes, two-factor secrets and single sign-on
+  identities**, and _Full copy_ sandboxes copy every record too. Only administrators can create them, but anyone who
+  could sign in to production when a sandbox was copied can sign in to it, with the password they had then.
+  - Connected mailboxes and calendars, and calendar links, are not copied, so a sandbox never syncs or sends
+    anyone's email.
+  - Automations run in sandboxes as they do in production, webhook actions included. Change webhook URLs in a
+    sandbox when its tests must not reach production systems.
+- **Cross-origin requests**, from the mobile apps for example, are only allowed from the origins in
+  `TITO_CORS_ORIGINS`, and only with bearer tokens: the server never allows cookies cross-origin.
 - **Rate limits** are kept in memory by each server process:
   - Sign-in: 10 failures per account and 50 per client IP in 15 minutes.
   - Two-factor codes, and passwords that confirm two-factor changes: 5 failures per user in 15 minutes.
@@ -356,8 +545,16 @@ titoForce covers the core of each product area but none of these products in ful
 - **Marketing**: email marketing campaigns and journeys.
 - **HR**: payroll, benefits and compensation planning.
 - **Security**: single logout, SCIM user provisioning, passkeys, and sharing with individual users or groups.
-- **Platform**: multi-tenancy, sandboxes, translations, mobile apps, real-time collaboration, a drag-and-drop page
-  layout editor.
+- **Platform**:
+  - Real-time updates only reach people connected to the same server process. Running several processes would
+    need a shared message bus.
+  - Deployments add and update components in production but never delete them, and they cannot be undone.
+  - Organizations are managed with `npm run orgs`; there is no operator console.
+  - Only the default organization can use the server's SMTP relay and Twilio number. The mailboxes and calendars of
+    other organizations only sync while the organization is in use (see [Organizations](#organizations)).
+- **Mobile**: offline data, push notifications, app store releases, and single sign-on in the iOS and Android apps.
+  The iOS and Android projects have not been built and tested on devices yet.
+- **Languages**: right-to-left languages. The translations have not yet been reviewed by native speakers.
 
 ## License
 

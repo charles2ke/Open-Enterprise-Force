@@ -1,63 +1,37 @@
-import type { FieldAccess, FieldDef, ListViewDef, ObjectDef, RolePermissions } from '@titoforce/shared';
+import type { FieldDef, ListViewDef, ObjectDef } from '@titoforce/shared';
 import type { FastifyInstance } from 'fastify';
-import { fieldSecurityProblems, firstNewProblem } from '../platform/field-security.ts';
-import { isComputedField, type MetadataService } from '../platform/metadata.ts';
+import { cleanFieldPermissions, fieldSecurityProblems, firstNewProblem } from '../platform/field-security.ts';
+import { RECALC_FIELD_KEYS, RECALC_OBJECT_KEYS } from '../platform/metadata.ts';
 import { assertSetup, objectPermission, visibleDef } from '../platform/principal.ts';
+import { checkRole } from '../platform/users.ts';
 import type { ListViewInput } from '../platform/views.ts';
 import type { Services } from '../services.ts';
 import { badRequest, conflict, notFound } from '../util.ts';
-import { auth, intParam, params, parse, parsePatch, principalOf, query } from './http.ts';
+import { auth, intParam, localeOf, params, parse, parsePatch, principalOf, query } from './http.ts';
 import * as schemas from './schemas.ts';
 
 const nullsToUndefined = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v ?? undefined])) as T;
 
-/**
- * Field permissions to store for a role: settings for unknown objects and fields are dropped, and settings that would
- * stop the role from creating records are rejected.
- */
-function cleanFieldPermissions(metadata: MetadataService, perms: RolePermissions): Record<string, Record<string, FieldAccess>> {
-  if (perms.setup) return {};
-  const out: Record<string, Record<string, FieldAccess>> = {};
-  for (const [object, fields] of Object.entries(perms.fields ?? {})) {
-    const def = metadata.get(object);
-    if (!def) continue;
-    const kept: Record<string, FieldAccess> = {};
-    for (const [field, access] of Object.entries(fields)) if (def.fields.some((f) => f.apiName === field)) kept[field] = access;
-    if (Object.keys(kept).length) out[object] = kept;
-  }
-  for (const [object, fields] of Object.entries(out)) {
-    const def = metadata.require(object);
-    if (!((perms.objects[object] ?? perms.objects['*'])?.create ?? false)) continue;
-    for (const [field, access] of Object.entries(fields)) {
-      const f = def.fields.find((x) => x.apiName === field)!;
-      if (access !== 'edit' && f.required && !isComputedField(f) && (f.defaultValue === undefined || f.defaultValue === null)) {
-        throw badRequest(`${def.label} ${f.label} is required, so a role that can create ${def.pluralLabel.toLowerCase()} must be able to edit it`);
-      }
-    }
-  }
-  return out;
-}
-
-const RECALC_OBJECT_KEYS = ['nameField', 'nameTemplate'];
-const RECALC_FIELD_KEYS = ['formula', 'formulaType', 'rollup', 'precision'];
 const ROLE_ID = /^[a-z][a-z0-9_]{1,39}$/;
 
 export function platformRoutes(app: FastifyInstance, s: Services): void {
   // ---------- metadata (objects & fields) ----------
 
+  // Labels are translated into the requester's language unless `?raw=1` (Setup edits the English originals).
   app.get('/api/objects', async (req) => {
     const p = principalOf(req);
+    const tr = await s.translations.translator(localeOf(req));
     return s.metadata
       .list()
       .filter((o) => objectPermission(p, o.apiName).read !== 'none')
-      .map((o) => visibleDef(p, o));
+      .map((o) => tr.object(visibleDef(p, o)));
   });
 
   app.get('/api/objects/:api', async (req) => {
     const p = principalOf(req);
     const def = s.metadata.get(params(req).api!);
     if (!def || objectPermission(p, def.apiName).read === 'none') throw notFound('Object not found');
-    return visibleDef(p, def);
+    return (await s.translations.translator(localeOf(req))).object(visibleDef(p, def));
   });
 
   app.post('/api/objects', async (req, reply) => {
@@ -135,7 +109,10 @@ export function platformRoutes(app: FastifyInstance, s: Services): void {
 
   // ---------- apps (navigation) ----------
 
-  app.get('/api/apps', async (req) => s.apps.list(principalOf(req)));
+  app.get('/api/apps', async (req) => {
+    const tr = await s.translations.translator(localeOf(req));
+    return (await s.apps.list(principalOf(req))).map((a) => tr.app(a));
+  });
 
   app.post('/api/apps', async (req, reply) => {
     const p = principalOf(req);
@@ -210,11 +187,9 @@ export function platformRoutes(app: FastifyInstance, s: Services): void {
     const id = params(req).id!;
     if (!ROLE_ID.test(id)) throw badRequest('Role ids use lowercase letters, numbers and underscores');
     const body = parse(schemas.role, req.body);
-    for (const object of Object.keys(body.permissions.objects)) {
-      if (object !== '*' && !s.metadata.get(object)) throw badRequest(`Unknown object ${object}`);
-    }
     // The administrator role always keeps setup access so the org cannot be locked out.
     if (id === 'admin') body.permissions.setup = true;
+    checkRole(s.metadata, { id, ...body });
     body.permissions.fields = cleanFieldPermissions(s.metadata, body.permissions);
     const current = await s.users.getRole(id);
     const objects = s.metadata.list();

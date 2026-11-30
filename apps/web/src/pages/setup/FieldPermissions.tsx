@@ -2,6 +2,7 @@ import { type FieldAccess, type FieldDef, fieldAccess, nameFieldNames, type Obje
 import { ChevronDown, ChevronRight, Database, Lock, RotateCcw, Search, SearchX } from 'lucide-react';
 import { type Dispatch, type SetStateAction, useId, useRef } from 'react';
 import { Badge, cx, EmptyState, IconButton, ObjectTile } from '../../components/ui.tsx';
+import { inSentence, type MessageKey, t } from '../../i18n/index.ts';
 
 /** What the field permissions list shows. Kept by the page, so it survives saving and switching roles. */
 export interface FieldListView {
@@ -14,7 +15,7 @@ export interface FieldListView {
 
 type FieldPermissionMap = NonNullable<RolePermissions['fields']>;
 
-const ACCESS_LABELS: Record<FieldAccess, string> = { edit: 'Edit', read: 'Read only', none: 'Hidden' };
+const ACCESS_LABELS: Record<FieldAccess, MessageKey> = { edit: 'setupFieldPermissions.access.edit', read: 'setupFieldPermissions.access.read', none: 'setupFieldPermissions.access.none' };
 
 const isCalculated = (f: FieldDef) => f.type === 'formula' || f.type === 'rollup';
 
@@ -50,9 +51,9 @@ function summary(perms: RolePermissions, def: ObjectDef): string {
     else if (access === 'read' && !isCalculated(f)) readOnly++;
   }
   const parts: string[] = [];
-  if (hidden) parts.push(`${hidden} hidden`);
-  if (readOnly) parts.push(`${readOnly} read only`);
-  return parts.length ? parts.join(' · ') : 'All fields editable';
+  if (hidden) parts.push(t('setupFieldPermissions.summary.hidden', { count: hidden }));
+  if (readOnly) parts.push(t('setupFieldPermissions.summary.readOnly', { count: readOnly }));
+  return parts.length ? parts.join(' · ') : t('setupFieldPermissions.summary.allEditable');
 }
 
 function FieldRow({ def, field: f, perms, canCreate, inName, onChange }: { def: ObjectDef; field: FieldDef; perms: RolePermissions; canCreate: boolean; inName: boolean; onChange: (access: FieldAccess) => void }) {
@@ -66,14 +67,14 @@ function FieldRow({ def, field: f, perms, canCreate, inName, onChange }: { def: 
   const blocked: Partial<Record<FieldAccess, boolean>> = { read: mustEdit && fallback !== 'read', none: (mustEdit || inName) && fallback !== 'none' };
   const options: FieldAccess[] = calculated ? ['read', 'none'] : ['edit', 'read', 'none'];
   const locked = options.every((o) => o === value || blocked[o]);
-  const plural = def.pluralLabel.toLowerCase();
+  const objects = inSentence(def.pluralLabel);
   const note =
     blocked.read && blocked.none
-      ? `${inName ? 'Part of the record name and required' : 'Required'} to create ${plural}, so it must stay editable.`
+      ? t(inName ? 'setupFieldPermissions.notes.nameAndRequired' : 'setupFieldPermissions.notes.required', { objects })
       : blocked.none
-        ? 'Part of the record name, so it can’t be hidden.'
+        ? t('setupFieldPermissions.notes.inName')
         : blocked.read
-          ? `Required to create ${plural}, so it can’t be read only.`
+          ? t('setupFieldPermissions.notes.requiredNotReadOnly', { objects })
           : null;
 
   return (
@@ -85,10 +86,10 @@ function FieldRow({ def, field: f, perms, canCreate, inName, onChange }: { def: 
           {f.sensitive && (
             <Badge color="yellow">
               <Lock className="size-3" aria-hidden />
-              Sensitive
+              {t('setupFieldPermissions.sensitive')}
             </Badge>
           )}
-          {calculated && <Badge color="gray">{f.type === 'formula' ? 'Formula' : 'Roll-up'}</Badge>}
+          {calculated && <Badge color="gray">{t(f.type === 'formula' ? 'setupFieldPermissions.formula' : 'setupFieldPermissions.rollup')}</Badge>}
         </div>
         {note && (
           <p id={noteId} className="mt-0.5 text-xs text-slate-500">
@@ -97,9 +98,9 @@ function FieldRow({ def, field: f, perms, canCreate, inName, onChange }: { def: 
         )}
       </div>
       <select
-        aria-label={`${f.label} access`}
+        aria-label={t('setupFieldPermissions.fieldAccess', { field: f.label })}
         aria-describedby={note ? noteId : undefined}
-        title={note ?? (calculated ? 'Calculated fields are never editable.' : undefined)}
+        title={note ?? (calculated ? t('setupFieldPermissions.calculatedHint') : undefined)}
         className={cx('input h-8 w-32 shrink-0 py-0 text-xs', value === fallback && 'text-slate-400')}
         value={value}
         disabled={locked}
@@ -107,7 +108,7 @@ function FieldRow({ def, field: f, perms, canCreate, inName, onChange }: { def: 
       >
         {options.map((o) => (
           <option key={o} value={o} disabled={blocked[o]}>
-            {ACCESS_LABELS[o]}
+            {t(ACCESS_LABELS[o])}
           </option>
         ))}
       </select>
@@ -161,7 +162,7 @@ function ObjectRow({
         {customized ? (
           <IconButton
             icon={RotateCcw}
-            label={`Reset field permissions for ${def.label}`}
+            label={t('setupFieldPermissions.reset', { object: def.label })}
             className="size-7"
             onClick={() => {
               setPerms((p) => withoutObject(p, def.apiName));
@@ -190,13 +191,9 @@ function ObjectRow({
               ))}
             </ul>
           ) : (
-            <p className="py-2.5 text-xs text-slate-500">This object has no fields.</p>
+            <p className="py-2.5 text-xs text-slate-500">{t('setupFieldPermissions.noFields')}</p>
           )}
-          {fields.length < def.fields.length && (
-            <p className="pb-2.5 text-xs text-slate-500">
-              Showing {fields.length} of {def.fields.length} fields.
-            </p>
-          )}
+          {fields.length < def.fields.length && <p className="pb-2.5 text-xs text-slate-500">{t('setupFieldPermissions.showing', { shown: fields.length, count: def.fields.length })}</p>}
         </div>
       )}
     </li>
@@ -244,19 +241,17 @@ export function FieldPermissions({
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
         <div className="min-w-0 flex-1">
           <h3 id={headingId} className="text-sm font-semibold text-slate-800">
-            Field permissions
+            {t('setupFieldPermissions.title')}
           </h3>
-          {!perms.setup && (
-            <p className="text-xs text-slate-500">Fields are editable unless you limit them here; sensitive fields are hidden unless the role can view them. Only objects the role can read are listed.</p>
-          )}
+          {!perms.setup && <p className="text-xs text-slate-500">{t('setupFieldPermissions.help')}</p>}
         </div>
         {!perms.setup && (
           <div className="relative w-full sm:w-64">
             <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-slate-400" aria-hidden />
             <input
               type="search"
-              aria-label="Filter objects and fields"
-              placeholder="Filter objects and fields…"
+              aria-label={t('setupFieldPermissions.filterLabel')}
+              placeholder={t('setupFieldPermissions.filterPlaceholder')}
               className="input pl-8"
               value={view.filter}
               onChange={(e) => {
@@ -270,13 +265,13 @@ export function FieldPermissions({
         )}
       </div>
       {perms.setup ? (
-        <p className="px-4 py-3 text-sm text-slate-600">Roles with Setup access can see and edit every field.</p>
+        <p className="px-4 py-3 text-sm text-slate-600">{t('setupFieldPermissions.setupAccess')}</p>
       ) : rows.length === 0 ? (
         term ? (
-          <EmptyState icon={SearchX} title="No objects or fields match your filter" />
+          <EmptyState icon={SearchX} title={t('setupFieldPermissions.noMatches')} />
         ) : (
-          <EmptyState icon={Database} title="No objects to show">
-            Give the role read access to an object first.
+          <EmptyState icon={Database} title={t('setupFieldPermissions.empty.title')}>
+            {t('setupFieldPermissions.empty.text')}
           </EmptyState>
         )
       ) : (

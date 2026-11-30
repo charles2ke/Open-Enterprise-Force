@@ -5,9 +5,10 @@ import { Check, Paperclip, Phone, PhoneOff, Reply, Send, X } from 'lucide-react'
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api.ts';
+import { t, tx } from '../../i18n/index.ts';
 import { toDateInput } from '../../lib/format.ts';
 import { invalidateRecordData } from '../../lib/hooks.ts';
-import { CALENDAR_LABEL, contactPoints, formatBytes, formatDuration, readAsDataUrl, splitAddresses, useConnectedAccounts, useIntegrationStatus } from '../../lib/integrations.ts';
+import { calendarLabel, callOutcomeLabel, contactPoints, formatBytes, formatDuration, readAsDataUrl, splitAddresses, useConnectedAccounts, useIntegrationStatus } from '../../lib/integrations.ts';
 import { useToast } from '../feedback.tsx';
 import { Button, cx, ErrorBanner, Popover, Toggle } from '../ui.tsx';
 import { useRecordFiles } from './RecordFiles.tsx';
@@ -49,7 +50,7 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
   const send = useMutation({
     mutationFn: async (logOnly: boolean) => {
       const big = maxBytes ? files.find((f) => f.size > maxBytes) : undefined;
-      if (big && maxBytes) throw new Error(`“${big.name}” is larger than the ${formatBytes(maxBytes)} limit`);
+      if (big && maxBytes) throw new Error(t('recordFiles.tooLarge', { name: big.name, limit: formatBytes(maxBytes) }));
       const payload: SendEmailRequest = {
         recordId: record.id,
         to: splitAddresses(to),
@@ -72,7 +73,7 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
       setAttachmentIds([]);
       if (draft) onCancelReply();
       await refreshAfterWrite(qc);
-      toast.success(res.status === 'sent' ? 'Email sent' : 'Email logged');
+      toast.success(t(res.status === 'sent' ? 'composers.email.sent' : 'composers.email.logged'));
     },
   });
   const submit = (e: FormEvent) => {
@@ -87,12 +88,12 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
   };
 
   return (
-    <form onSubmit={submit} className="space-y-2" aria-label="Email">
+    <form onSubmit={submit} className="space-y-2" aria-label={t('common.email')}>
       {draft && (
         <p className="flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-600">
           <Reply className="size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Replying to “{draft.replyingTo}”</span>
-          <button type="button" aria-label="Cancel reply" className="text-slate-400 hover:text-slate-700" onClick={onCancelReply}>
+          <span className="min-w-0 flex-1 truncate">{t('composers.email.replyingTo', { subject: draft.replyingTo })}</span>
+          <button type="button" aria-label={t('composers.email.cancelReply')} className="text-slate-400 hover:text-slate-700" onClick={onCancelReply}>
             <X className="size-3.5" />
           </button>
         </p>
@@ -101,7 +102,7 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
         <div className="text-xs text-slate-500">
           {senders.length > 1 ? (
             <label className="flex items-center gap-2">
-              From
+              {t('composers.email.from')}
               <select className="input h-7 w-auto py-0 text-xs" value={accountId || email.accountId || ''} onChange={(e) => setAccountId(e.target.value)}>
                 {senders.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -111,42 +112,48 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
               </select>
             </label>
           ) : email.mode === 'account' ? (
-            <p>From {email.from}</p>
+            <p>{t('integrations.from', { sender: email.from ?? '' })}</p>
           ) : email.mode === 'relay' ? (
-            <p>
-              From {email.from} on your behalf; replies go to you.
-            </p>
+            <p>{t('composers.email.relay', { sender: email.from ?? '' })}</p>
           ) : (
             <p className="rounded-md bg-amber-50 px-2 py-1 text-amber-800">
-              Sending is not set up.{' '}
-              <Link to="/settings" className="font-medium underline">
-                Connect your mailbox
-              </Link>{' '}
-              to send from here, or log an email you sent elsewhere.
+              {tx('composers.email.notSetUp', {
+                link: (
+                  <Link to="/settings" className="font-medium underline">
+                    {t('composers.email.connectMailbox')}
+                  </Link>
+                ),
+              })}
             </p>
           )}
         </div>
       )}
       <ErrorBanner error={send.error} />
       <div className="flex items-center gap-1">
-        <input className="input" aria-label="To" placeholder="To" value={to} onChange={(e) => setTo(e.target.value)} />
+        <input className="input" aria-label={t('composers.email.to')} placeholder={t('composers.email.to')} value={to} onChange={(e) => setTo(e.target.value)} />
         {!showCc && (
           <Button size="sm" variant="ghost" onClick={() => setShowCc(true)}>
-            Cc
+            {t('composers.email.cc')}
           </Button>
         )}
       </div>
-      {showCc && <input className="input" aria-label="Cc" placeholder="Cc" value={cc} onChange={(e) => setCc(e.target.value)} />}
-      <input className="input" aria-label="Subject" placeholder="Subject" maxLength={255} value={subject} onChange={(e) => setSubject(e.target.value)} />
-      <textarea className="input min-h-24" aria-label="Message" placeholder={canSend ? 'Write your message' : 'What did you write? (optional)'} value={body} onChange={(e) => setBody(e.target.value)} />
+      {showCc && <input className="input" aria-label={t('composers.email.cc')} placeholder={t('composers.email.cc')} value={cc} onChange={(e) => setCc(e.target.value)} />}
+      <input className="input" aria-label={t('record.activity.subject')} placeholder={t('record.activity.subject')} maxLength={255} value={subject} onChange={(e) => setSubject(e.target.value)} />
+      <textarea
+        className="input min-h-24"
+        aria-label={t('composers.email.message')}
+        placeholder={t(canSend ? 'composers.email.messagePlaceholder' : 'composers.email.loggedMessagePlaceholder')}
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+      />
       {(files.length > 0 || existing.length > 0) && (
-        <ul className="flex flex-wrap gap-1" aria-label="Attachments">
+        <ul className="flex flex-wrap gap-1" aria-label={t('composers.email.attachments')}>
           {files.map((f, i) => (
             <li key={`new:${i}`} className="inline-flex max-w-full items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
               <Paperclip className="size-3 shrink-0" aria-hidden />
               <span className="truncate">{f.name}</span>
               <span className="text-slate-400">{formatBytes(f.size)}</span>
-              <button type="button" aria-label={`Remove ${f.name}`} className="text-slate-400 hover:text-slate-700" onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}>
+              <button type="button" aria-label={t('composers.email.removeAttachment', { name: f.name })} className="text-slate-400 hover:text-slate-700" onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}>
                 <X className="size-3" />
               </button>
             </li>
@@ -155,20 +162,25 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
             <li key={f.id} className="inline-flex max-w-full items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
               <Paperclip className="size-3 shrink-0" aria-hidden />
               <span className="truncate">{f.fileName}</span>
-              <button type="button" aria-label={`Remove ${f.fileName}`} className="text-slate-400 hover:text-slate-700" onClick={() => setAttachmentIds((prev) => prev.filter((id) => id !== f.id))}>
+              <button
+                type="button"
+                aria-label={t('composers.email.removeAttachment', { name: f.fileName })}
+                className="text-slate-400 hover:text-slate-700"
+                onClick={() => setAttachmentIds((prev) => prev.filter((id) => id !== f.id))}
+              >
                 <X className="size-3" />
               </button>
             </li>
           ))}
         </ul>
       )}
-      <input ref={fileInput} type="file" multiple className="hidden" aria-label="Attach files" onChange={(e) => addFiles(e.target.files)} />
+      <input ref={fileInput} type="file" multiple className="hidden" aria-label={t('composers.email.attachFiles')} onChange={(e) => addFiles(e.target.files)} />
       <div className="flex items-center justify-between gap-2">
         <Popover
           className="w-64"
           trigger={({ toggle, open }) => (
             <Button size="sm" variant="ghost" icon={Paperclip} aria-expanded={open} onClick={toggle}>
-              Attach
+              {t('composers.email.attach')}
             </Button>
           )}
         >
@@ -182,11 +194,11 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
                   fileInput.current?.click();
                 }}
               >
-                From your computer…
+                {t('composers.email.fromComputer')}
               </button>
               {(recordFiles.data?.length ?? 0) > 0 && (
                 <div className="border-t border-slate-100 pt-1">
-                  <p className="px-3 py-1 text-[11px] font-semibold tracking-wide text-slate-400 uppercase">Files of this record</p>
+                  <p className="px-3 py-1 text-[11px] font-semibold tracking-wide text-slate-400 uppercase">{t('composers.email.recordFiles')}</p>
                   {recordFiles.data!.map((f) => {
                     const on = attachmentIds.includes(f.id);
                     return (
@@ -210,12 +222,12 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
         </Popover>
         <div className="flex items-center gap-2">
           {canSend && (
-            <Button size="sm" disabled={send.isPending} onClick={() => send.mutate(true)} title="Record the email without sending it">
-              Log only
+            <Button size="sm" disabled={send.isPending} onClick={() => send.mutate(true)} title={t('composers.email.logOnlyHelp')}>
+              {t('composers.email.logOnly')}
             </Button>
           )}
           <Button type="submit" size="sm" variant="primary" icon={canSend ? Send : undefined} loading={send.isPending}>
-            {canSend ? 'Send' : 'Log email'}
+            {t(canSend ? 'composers.email.send' : 'composers.email.log')}
           </Button>
         </div>
       </div>
@@ -230,21 +242,21 @@ const FINAL = new Set(['completed', 'busy', 'no-answer', 'failed', 'canceled', '
 function callMessage({ call }: CallState, ownPhone: string | null): string {
   switch (call.status) {
     case 'queued':
-      return `Calling your phone${ownPhone ? ` (${ownPhone})` : ''}. Answer it and press 1 to connect.`;
+      return ownPhone ? t('composers.call.progress.queuedPhone', { phone: ownPhone }) : t('composers.call.progress.queued');
     case 'ringing':
-      return `Calling ${call.to ?? 'the number'}…`;
+      return call.to !== null ? t('composers.call.progress.ringing', { number: call.to }) : t('composers.call.progress.ringingUnknown');
     case 'in-progress':
-      return `Connected to ${call.to ?? 'the number'}`;
+      return call.to !== null ? t('composers.call.progress.connected', { number: call.to }) : t('composers.call.progress.connectedUnknown');
     case 'completed':
-      return call.durationSeconds ? `Call ended after ${formatDuration(call.durationSeconds)}` : 'Call ended';
+      return call.durationSeconds ? t('composers.call.progress.endedAfter', { duration: formatDuration(call.durationSeconds) }) : t('composers.call.progress.ended');
     case 'busy':
-      return `${call.to ?? 'The number'} was busy`;
+      return call.to !== null ? t('composers.call.progress.busy', { number: call.to }) : t('composers.call.progress.busyUnknown');
     case 'no-answer':
-      return 'No answer';
+      return t('integrations.callOutcome.noAnswer');
     case 'canceled':
-      return 'The call was not connected';
+      return t('composers.call.progress.notConnected');
     default:
-      return 'The call failed';
+      return t('composers.call.progress.failed');
   }
 }
 
@@ -267,7 +279,7 @@ function CallProgress({ initial, ownPhone, onClose }: { initial: CallState; ownP
       {final ? <PhoneOff className="size-4 shrink-0" aria-hidden /> : <Phone className="size-4 shrink-0 animate-pulse" aria-hidden />}
       <span className="min-w-0 flex-1">{callMessage(state, ownPhone)}</span>
       {final && (
-        <button type="button" aria-label="Dismiss" className="text-slate-400 hover:text-slate-700" onClick={onClose}>
+        <button type="button" aria-label={t('common.dismiss')} className="text-slate-400 hover:text-slate-700" onClick={onClose}>
           <X className="size-4" />
         </button>
       )}
@@ -311,7 +323,7 @@ export function CallComposer({ def, record }: { def: ObjectDef; record: CrmRecor
       setOutcome('');
       setMinutes('');
       await invalidateRecordData(qc);
-      toast.success('Call logged');
+      toast.success(t('composers.call.logged'));
     },
   });
   const submit = (e: FormEvent) => {
@@ -323,7 +335,7 @@ export function CallComposer({ def, record }: { def: ObjectDef; record: CrmRecor
     <div className="space-y-3">
       <div className="space-y-1.5">
         <div className="flex items-center gap-2">
-          <input className="input" aria-label="Phone number" placeholder="Phone number" list={listId} value={number} onChange={(e) => setNumber(e.target.value)} />
+          <input className="input" aria-label={t('composers.call.phoneNumber')} placeholder={t('composers.call.phoneNumber')} list={listId} value={number} onChange={(e) => setNumber(e.target.value)} />
           <datalist id={listId}>
             {phones.map((p) => (
               <option key={p.value} value={p.value}>
@@ -340,7 +352,7 @@ export function CallComposer({ def, record }: { def: ObjectDef; record: CrmRecor
               disabled={!telephony.ready || !number.trim() || (!!active && !FINAL.has(active.call.status))}
               onClick={() => start.mutate()}
             >
-              Call
+              {t('composers.call.call')}
             </Button>
           )}
         </div>
@@ -349,40 +361,43 @@ export function CallComposer({ def, record }: { def: ObjectDef; record: CrmRecor
           <CallProgress key={active.call.id} initial={active} ownPhone={telephony?.phone ?? null} onClose={() => setActive(null)} />
         ) : telephony?.twilio && !telephony.ready ? (
           <p className="text-xs text-slate-500">
-            <Link to="/settings" className="font-medium text-indigo-600 hover:underline">
-              Add your phone number
-            </Link>{' '}
-            to call from titoForce: it rings your phone, then connects you.
+            {tx('composers.call.addPhone', {
+              link: (
+                <Link to="/settings" className="font-medium text-indigo-600 hover:underline">
+                  {t('composers.call.addPhoneLink')}
+                </Link>
+              ),
+            })}
           </p>
         ) : telephony?.ready ? (
-          <p className="text-xs text-slate-500">titoForce rings your phone ({telephony.phone}) first, then connects you.</p>
+          <p className="text-xs text-slate-500">{t('composers.call.ready', { phone: telephony.phone ?? '' })}</p>
         ) : null}
       </div>
-      <form onSubmit={submit} className="space-y-2 border-t border-slate-100 pt-3" aria-label="Log a call">
+      <form onSubmit={submit} className="space-y-2 border-t border-slate-100 pt-3" aria-label={t('composers.call.formLabel')}>
         <ErrorBanner error={log.error} />
         <div className="flex flex-wrap gap-2">
-          <select className="input h-8 w-auto py-0 text-xs" aria-label="Direction" value={direction} onChange={(e) => setDirection(e.target.value as 'outbound' | 'inbound')}>
-            <option value="outbound">Outbound</option>
-            <option value="inbound">Inbound</option>
+          <select className="input h-8 w-auto py-0 text-xs" aria-label={t('composers.call.direction')} value={direction} onChange={(e) => setDirection(e.target.value as 'outbound' | 'inbound')}>
+            <option value="outbound">{t('integrations.direction.outbound')}</option>
+            <option value="inbound">{t('integrations.direction.inbound')}</option>
           </select>
-          <select className="input h-8 w-auto py-0 text-xs" aria-label="Outcome" value={outcome} onChange={(e) => setOutcome(e.target.value)}>
-            <option value="">Outcome…</option>
+          <select className="input h-8 w-auto py-0 text-xs" aria-label={t('composers.call.outcome')} value={outcome} onChange={(e) => setOutcome(e.target.value)}>
+            <option value="">{t('composers.call.outcomePlaceholder')}</option>
             {CALL_OUTCOMES.map((o) => (
               <option key={o} value={o}>
-                {o}
+                {callOutcomeLabel(o)}
               </option>
             ))}
           </select>
           <label className="flex items-center gap-1 text-xs text-slate-500">
-            <input className="input h-8 w-16 py-0 text-xs" type="number" min={0} max={1440} step={1} aria-label="Duration in minutes" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
-            min
+            <input className="input h-8 w-16 py-0 text-xs" type="number" min={0} max={1440} step={1} aria-label={t('composers.call.durationLabel')} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
+            {t('composers.call.minutes')}
           </label>
         </div>
-        <input className="input" aria-label="Subject" placeholder="Call subject" maxLength={255} value={subject} onChange={(e) => setSubject(e.target.value)} />
-        <textarea className="input min-h-16" aria-label="Notes" placeholder="What happened? (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
+        <input className="input" aria-label={t('record.activity.subject')} placeholder={t('composers.call.subjectPlaceholder')} maxLength={255} value={subject} onChange={(e) => setSubject(e.target.value)} />
+        <textarea className="input min-h-16" aria-label={t('record.activity.notes')} placeholder={t('record.activity.whatHappenedPlaceholder')} value={notes} onChange={(e) => setNotes(e.target.value)} />
         <div className="flex justify-end">
           <Button type="submit" size="sm" variant={telephony?.twilio ? 'secondary' : 'primary'} loading={log.isPending}>
-            Log call
+            {t('composers.call.log')}
           </Button>
         </div>
       </form>
@@ -392,15 +407,11 @@ export function CallComposer({ def, record }: { def: ObjectDef; record: CrmRecor
 
 // ---------- meetings ----------
 
-const DURATIONS = [
-  { minutes: 15, label: '15 min' },
-  { minutes: 30, label: '30 min' },
-  { minutes: 45, label: '45 min' },
-  { minutes: 60, label: '1 hour' },
-  { minutes: 90, label: '1.5 hours' },
-  { minutes: 120, label: '2 hours' },
-  { minutes: 240, label: '4 hours' },
-];
+const DURATIONS = [15, 30, 45, 60, 90, 120, 240];
+
+function durationLabel(minutes: number): string {
+  return minutes < 60 ? t('composers.meeting.minutes', { count: minutes }) : t('composers.meeting.hours', { count: minutes / 60 });
+}
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -430,7 +441,7 @@ export function MeetingComposer({ def, record }: { def: ObjectDef; record: CrmRe
   const create = useMutation({
     mutationFn: () => {
       const start = new Date(`${date}T${time}`);
-      if (Number.isNaN(start.getTime())) throw new Error('Choose the date and time of the meeting');
+      if (Number.isNaN(start.getTime())) throw new Error(t('composers.meeting.invalidStart'));
       return api.post<MeetingResult>('/api/meetings', {
         recordId: record.id,
         subject: subject.trim() || `Meeting with ${record.name}`.slice(0, 255),
@@ -448,8 +459,8 @@ export function MeetingComposer({ def, record }: { def: ObjectDef; record: CrmRe
       setLocation('');
       setDescription('');
       await invalidateRecordData(qc);
-      if (res.calendarError) toast.error(`Meeting saved, but your calendar did not accept it: ${res.calendarError}`);
-      else toast.success(res.calendar ? `Meeting added to ${CALENDAR_LABEL[res.calendar.provider]}` : 'Meeting scheduled');
+      if (res.calendarError) toast.error(t('composers.meeting.calendarError', { error: res.calendarError }));
+      else toast.success(res.calendar ? t('composers.meeting.addedTo', { calendar: calendarLabel(res.calendar.provider) }) : t('composers.meeting.scheduled'));
     },
   });
   const submit = (e: FormEvent) => {
@@ -458,41 +469,41 @@ export function MeetingComposer({ def, record }: { def: ObjectDef; record: CrmRe
   };
 
   return (
-    <form onSubmit={submit} className="space-y-2" aria-label="Schedule a meeting">
+    <form onSubmit={submit} className="space-y-2" aria-label={t('composers.meeting.formLabel')}>
       <ErrorBanner error={create.error} />
-      <input className="input" aria-label="Subject" placeholder="Meeting subject" maxLength={255} value={subject} onChange={(e) => setSubject(e.target.value)} />
+      <input className="input" aria-label={t('record.activity.subject')} placeholder={t('composers.meeting.subjectPlaceholder')} maxLength={255} value={subject} onChange={(e) => setSubject(e.target.value)} />
       <div className="flex flex-wrap gap-2">
-        <input type="date" className="input h-8 w-auto py-0 text-xs" aria-label="Date" required value={date} onChange={(e) => setDate(e.target.value)} />
-        <input type="time" className="input h-8 w-auto py-0 text-xs" aria-label="Start time" required value={time} onChange={(e) => setTime(e.target.value)} />
-        <select className="input h-8 w-auto py-0 text-xs" aria-label="Duration" value={duration} onChange={(e) => setDuration(Number(e.target.value))}>
-          {DURATIONS.map((d) => (
-            <option key={d.minutes} value={d.minutes}>
-              {d.label}
+        <input type="date" className="input h-8 w-auto py-0 text-xs" aria-label={t('common.date')} required value={date} onChange={(e) => setDate(e.target.value)} />
+        <input type="time" className="input h-8 w-auto py-0 text-xs" aria-label={t('composers.meeting.startTime')} required value={time} onChange={(e) => setTime(e.target.value)} />
+        <select className="input h-8 w-auto py-0 text-xs" aria-label={t('composers.meeting.duration')} value={duration} onChange={(e) => setDuration(Number(e.target.value))}>
+          {DURATIONS.map((m) => (
+            <option key={m} value={m}>
+              {durationLabel(m)}
             </option>
           ))}
         </select>
       </div>
-      <input className="input" aria-label="Location" placeholder="Location or video link (optional)" maxLength={255} value={location} onChange={(e) => setLocation(e.target.value)} />
-      <input className="input" aria-label="Attendees" placeholder="Attendees’ email addresses" value={attendees} onChange={(e) => setAttendees(e.target.value)} />
-      <textarea className="input min-h-16" aria-label="Notes" placeholder="Agenda (optional)" value={description} onChange={(e) => setDescription(e.target.value)} />
+      <input className="input" aria-label={t('composers.meeting.location')} placeholder={t('composers.meeting.locationPlaceholder')} maxLength={255} value={location} onChange={(e) => setLocation(e.target.value)} />
+      <input className="input" aria-label={t('composers.meeting.attendees')} placeholder={t('composers.meeting.attendeesPlaceholder')} value={attendees} onChange={(e) => setAttendees(e.target.value)} />
+      <textarea className="input min-h-16" aria-label={t('record.activity.notes')} placeholder={t('composers.meeting.agendaPlaceholder')} value={description} onChange={(e) => setDescription(e.target.value)} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         {calendars.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2">
-            <select className="input h-8 w-auto max-w-48 py-0 text-xs" aria-label="Calendar" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-              <option value="">Only in titoForce</option>
+            <select className="input h-8 w-auto max-w-48 py-0 text-xs" aria-label={t('composers.meeting.calendar')} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+              <option value="">{t('composers.meeting.onlyInTitoForce')}</option>
               {calendars.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {CALENDAR_LABEL[a.provider]} · {a.address ?? a.label}
+                  {calendarLabel(a.provider)} · {a.address ?? a.label}
                 </option>
               ))}
             </select>
-            {accountId && <Toggle checked={invite} onChange={setInvite} label="Invite attendees" />}
+            {accountId && <Toggle checked={invite} onChange={setInvite} label={t('composers.meeting.invite')} />}
           </div>
         ) : (
           <span />
         )}
         <Button type="submit" size="sm" variant="primary" loading={create.isPending}>
-          Schedule meeting
+          {t('composers.meeting.submit')}
         </Button>
       </div>
     </form>

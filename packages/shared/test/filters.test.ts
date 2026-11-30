@@ -31,6 +31,25 @@ describe('matchesFilter', () => {
     expect(matchesFilter({ match: 'all', rules: [{ field: 'tags', op: 'contains', value: 'vip' }] }, rec, opts)).toBe(true);
     expect(matchesFilter({ match: 'all', rules: [{ field: 'owner_id', op: 'eq', value: 'CURRENT_USER' }] }, rec, opts)).toBe(true);
   });
+
+  it('compares date-only values as days and checkbox values like SQL', () => {
+    const opts = { types: { when: 'datetime', checked: 'checkbox' } as const };
+    const matches = (field: string, op: 'eq' | 'neq', value: unknown, actual: unknown) =>
+      matchesFilter({ match: 'all', rules: [{ field, op, value }] }, { [field]: actual }, opts);
+    for (const op of ['eq', 'neq'] as const) {
+      expect(matches('when', op, '2024-01-15', '2024-01-15T12:00:00.000Z')).toBe(op === 'eq');
+      expect(matches('when', op, '2024-01-15', '2024-01-16T00:00:00.000Z')).toBe(op === 'neq');
+      expect(matches('when', op, '2024-01-15', null)).toBe(op === 'neq');
+      for (const value of [true, 'true', 1, '1']) {
+        expect(matches('checked', op, value, true)).toBe(op === 'eq');
+        expect(matches('checked', op, value, false)).toBe(op === 'neq');
+        expect(matches('checked', op, value, null)).toBe(op === 'neq');
+      }
+      expect(matches('checked', op, false, null)).toBe(op === 'eq');
+      expect(matches('checked', op, ['', 1], true)).toBe(op === 'eq');
+      expect(matches('when', op, ['', '2024-01-15'], '2024-01-15T12:00:00.000Z')).toBe(op === 'eq');
+    }
+  });
 });
 
 describe('toApiName', () => {

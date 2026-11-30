@@ -2,6 +2,7 @@ import type { MfaEnrollment } from '@titoforce/shared';
 import { Check, Copy, Download, TriangleAlert } from 'lucide-react';
 import { type Ref, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { encode } from 'uqr';
+import { t } from '../i18n/index.ts';
 import { formatDateTime } from '../lib/format.ts';
 import { useToast } from './feedback.tsx';
 import { Button, FormField } from './ui.tsx';
@@ -26,7 +27,7 @@ export function QrCode({ value }: { value: string }) {
   return (
     <svg
       role="img"
-      aria-label="QR code for your authenticator app"
+      aria-label={t('mfa.qrCode')}
       viewBox={`0 0 ${size} ${size}`}
       width={size * MODULE_PX}
       height={size * MODULE_PX}
@@ -49,7 +50,7 @@ function useCopy() {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      toast.error('Couldn’t copy. Select the text and copy it instead.');
+      toast.error(t('mfa.copyFailed'));
       return;
     }
     toast.success(message);
@@ -69,22 +70,28 @@ export function AuthenticatorSetup({ enrollment }: { enrollment: MfaEnrollment }
   const { copied, copy } = useCopy();
   return (
     <div className="@container space-y-3">
-      <p className="text-sm text-slate-600">Scan this QR code with an authenticator app such as Google Authenticator, Microsoft Authenticator or 1Password.</p>
+      <p className="text-sm text-slate-600">{t('mfa.scan')}</p>
       <div className="flex flex-col items-center gap-4 @md:flex-row">
         <QrCode value={enrollment.uri} />
         <div className="w-full min-w-0 @md:flex-1">
           <dl>
             <dt id={keyLabel} className="label">
-              Setup key
+              {t('mfa.setupKey')}
             </dt>
             <dd aria-labelledby={keyLabel} className="flex gap-2">
               <span className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-sm text-balance break-words text-slate-900 select-all">
                 {groupKey(enrollment.secret)}
               </span>
-              <Button icon={copied ? Check : Copy} aria-label="Copy setup key" title="Copy setup key" className="self-start" onClick={() => void copy(enrollment.secret, 'Setup key copied')} />
+              <Button
+                icon={copied ? Check : Copy}
+                aria-label={t('mfa.copySetupKey')}
+                title={t('mfa.copySetupKey')}
+                className="self-start"
+                onClick={() => void copy(enrollment.secret, t('mfa.setupKeyCopied'))}
+              />
             </dd>
           </dl>
-          <p className="mt-1 text-xs text-slate-400">Can’t scan the code? Enter this key in your app instead.</p>
+          <p className="mt-1 text-xs text-slate-400">{t('mfa.cantScan')}</p>
         </div>
       </div>
     </div>
@@ -94,7 +101,14 @@ export function AuthenticatorSetup({ enrollment }: { enrollment: MfaEnrollment }
 const DOWNLOAD_NAME = 'titoforce-recovery-codes.txt';
 
 function downloadCodes(codes: string[], account?: string) {
-  const lines = [`titoForce recovery codes${account ? ` for ${account}` : ''}`, `Created ${formatDateTime(new Date().toISOString())}`, '', ...codes, '', 'Each code works once.'];
+  const lines = [
+    account ? t('mfa.file.titleFor', { account }) : t('mfa.file.title'),
+    t('mfa.file.created', { date: formatDateTime(new Date().toISOString()) }),
+    '',
+    ...codes,
+    '',
+    t('mfa.file.oneUse'),
+  ];
   const blob = new Blob([`${lines.join('\n')}\n`], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -111,22 +125,22 @@ export function RecoveryCodes({ codes, account }: { codes: string[]; account?: s
   const { copied, copy } = useCopy();
   return (
     <div className="@container space-y-3">
-      <ul aria-label="Recovery codes" className="grid gap-x-6 gap-y-1.5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 font-mono text-sm text-slate-900 @xs:grid-cols-2">
+      <ul aria-label={t('mfa.recoveryCodes')} className="grid gap-x-6 gap-y-1.5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 font-mono text-sm text-slate-900 @xs:grid-cols-2">
         {codes.map((c) => (
           <li key={c}>{c}</li>
         ))}
       </ul>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" icon={copied ? Check : Copy} onClick={() => void copy(codes.join('\n'), 'Recovery codes copied')}>
-          Copy codes
+        <Button size="sm" icon={copied ? Check : Copy} onClick={() => void copy(codes.join('\n'), t('mfa.codesCopied'))}>
+          {t('mfa.copyCodes')}
         </Button>
         <Button size="sm" icon={Download} onClick={() => downloadCodes(codes, account)}>
-          Download
+          {t('mfa.download')}
         </Button>
       </div>
       <p className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
         <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
-        Each code works once. Store them somewhere safe: they won’t be shown again.
+        {t('mfa.storeSafely')}
       </p>
     </div>
   );
@@ -138,7 +152,7 @@ export function RecoveryCodes({ codes, account }: { codes: string[]; account?: s
  */
 export function CodeField({ id, value, onChange, autoFocus, inputRef, help }: { id: string; value: string; onChange: (v: string) => void; autoFocus?: boolean; inputRef?: Ref<HTMLInputElement>; help?: string }) {
   return (
-    <FormField label="Authentication code" htmlFor={id} help={help}>
+    <FormField label={t('mfa.codeLabel')} htmlFor={id} help={help}>
       <input
         ref={inputRef}
         id={id}

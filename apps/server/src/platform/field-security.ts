@@ -1,5 +1,6 @@
-import { expressionIdentifiers, type FieldDef, fieldAccess, nameFieldNames, type ObjectDef, type RoleDef, type RolePermissions } from '@titoforce/shared';
+import { expressionIdentifiers, type FieldAccess, type FieldDef, fieldAccess, nameFieldNames, type ObjectDef, type RoleDef, type RolePermissions } from '@titoforce/shared';
 import { badRequest } from '../util.ts';
+import { isComputedField, type MetadataService } from './metadata.ts';
 
 export interface FieldSecurityProblem {
   /** Identifies the problem independently of labels, to tell problems a change introduces from ones that already existed. */
@@ -60,6 +61,33 @@ export function fieldSecurityProblems(objects: Iterable<ObjectDef>, perms: RoleP
 export function firstNewProblem(before: FieldSecurityProblem[], after: FieldSecurityProblem[]): FieldSecurityProblem | undefined {
   const known = new Set(before.map((p) => p.key));
   return after.find((p) => !known.has(p.key));
+}
+
+/**
+ * Field permissions to store for a role: settings for unknown objects and fields are dropped, and settings that would
+ * stop the role from creating records are rejected.
+ */
+export function cleanFieldPermissions(metadata: Pick<MetadataService, 'get' | 'require'>, perms: RolePermissions): Record<string, Record<string, FieldAccess>> {
+  if (perms.setup) return {};
+  const out: Record<string, Record<string, FieldAccess>> = {};
+  for (const [object, fields] of Object.entries(perms.fields ?? {})) {
+    const def = metadata.get(object);
+    if (!def) continue;
+    const kept: Record<string, FieldAccess> = {};
+    for (const [field, access] of Object.entries(fields)) if (def.fields.some((f) => f.apiName === field)) kept[field] = access;
+    if (Object.keys(kept).length) out[object] = kept;
+  }
+  for (const [object, fields] of Object.entries(out)) {
+    const def = metadata.require(object);
+    if (!((perms.objects[object] ?? perms.objects['*'])?.create ?? false)) continue;
+    for (const [field, access] of Object.entries(fields)) {
+      const f = def.fields.find((x) => x.apiName === field)!;
+      if (access !== 'edit' && f.required && !isComputedField(f) && (f.defaultValue === undefined || f.defaultValue === null)) {
+        throw badRequest(`${def.label} ${f.label} is required, so a role that can create ${def.pluralLabel.toLowerCase()} must be able to edit it`);
+      }
+    }
+  }
+  return out;
 }
 
 /** Rejects an object or field change that would show some role values it cannot see, e.g. a new formula or a field marked sensitive. */

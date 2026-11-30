@@ -1,82 +1,129 @@
-import type { LoginResponse, MfaEnrollment, PublicSsoProvider, SessionInfo, SsoErrorReason } from '@titoforce/shared';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bot, ChartColumn, Kanban, KeyRound, LifeBuoy, Users } from 'lucide-react';
+import type { LoginResponse, MfaEnrollment, PublicSsoProvider, SsoErrorReason } from '@titoforce/shared';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { ArrowLeft, KeyRound } from 'lucide-react';
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
-import { Navigate, useNavigate, useSearchParams } from 'react-router';
-import { ApiError, api } from '../api.ts';
+import { Link, Navigate, useSearchParams } from 'react-router';
+import { ApiError, api, currentOrganization, isNativeApp, normalizeServerUrl, serverUrl, setServerUrl } from '../api.ts';
+import { AuthLayout } from '../components/AuthLayout.tsx';
 import { AuthenticatorSetup, CodeField, RecoveryCodes } from '../components/mfa.tsx';
-import { Avatar, Button, ErrorBanner, FormField, Spinner } from '../components/ui.tsx';
-import { useSession } from '../lib/hooks.ts';
+import { Avatar, Badge, Button, ErrorBanner, FormField, Spinner } from '../components/ui.tsx';
+import { type MessageKey, t, tx } from '../i18n/index.ts';
+import { useDebounced, useSession } from '../lib/hooks.ts';
+import { type SignInResult, useCompleteSignIn, usePublicConfig } from '../lib/session.ts';
 
-interface DemoLogin {
-  email: string;
-  name: string;
-  title: string;
-  roleId: string;
+/** Only same-origin, in-app paths are allowed as post-login redirects. */
+export function safeNext(next: string | null): string {
+  return next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/login') && !next.startsWith('/signup') ? next : '/';
 }
 
-interface PublicConfig {
-  demo: boolean;
-  demoLogins: DemoLogin[];
-  demoPassword: string | null;
-  sso: PublicSsoProvider[];
-}
+const normalizeSlug = (s: string) => s.trim().toLowerCase();
 
 /** A session from the second sign-in step; it includes recovery codes when the user just set up two-factor authentication. */
-type Verified = SessionInfo & { recoveryCodes?: string[] };
+type Verified = SignInResult & { recoveryCodes?: string[] };
 
+/** The second-factor steps name the organization (null: the server's default) that the password step signed in to. */
 type Step =
   | { name: 'password' }
-  | { name: 'code'; challenge: string }
-  | { name: 'enroll'; challenge: string }
-  | { name: 'recovery'; session: SessionInfo; codes: string[] };
+  | { name: 'code'; challenge: string; org: string | null }
+  | { name: 'enroll'; challenge: string; org: string | null }
+  | { name: 'recovery'; session: SignInResult; codes: string[] };
 
-const STEP_TEXT: Record<Step['name'], { title: string; intro: string }> = {
-  password: { title: 'Sign in', intro: 'Welcome back. Enter your work email and password.' },
-  code: { title: 'Two-factor authentication', intro: 'Enter the 6-digit code from your authenticator app, or one of your recovery codes.' },
-  enroll: { title: 'Set up two-factor authentication', intro: 'Your role requires two-factor authentication. Add titoForce to your authenticator app, then enter the code it shows.' },
-  recovery: { title: 'Save your recovery codes', intro: 'Two-factor authentication is set up. Use one of these codes to sign in if you lose your authenticator app.' },
+const STEP_TEXT: Record<Exclude<Step['name'], 'password'>, { title: MessageKey; intro: MessageKey }> = {
+  code: { title: 'login.mfa.code.title', intro: 'login.mfa.code.intro' },
+  enroll: { title: 'login.mfa.enroll.title', intro: 'login.mfa.enroll.intro' },
+  recovery: { title: 'login.mfa.recovery.title', intro: 'login.mfa.recovery.intro' },
 };
 
-const SSO_ERRORS: Record<SsoErrorReason, string> = {
-  expired: 'Your single sign-on attempt expired or was started in another browser. Please try again.',
-  denied: 'The identity provider did not sign you in.',
-  failed: 'Single sign-on failed. Please try again, or ask your administrator to check the provider settings.',
-  disabled: 'That single sign-on provider is not available.',
-  no_email: 'The identity provider did not share your email address.',
-  unverified_email: 'The identity provider has not verified your email address.',
-  domain_not_allowed: 'Your email address is not in a domain allowed to sign in with this provider.',
-  not_provisioned: 'No titoForce user has your email address. Ask your administrator to add you.',
-  inactive: 'Your titoForce user is deactivated.',
-  rate_limited: 'Too many sign-in attempts. Please wait a minute and try again.',
+const SSO_ERRORS: Record<SsoErrorReason, MessageKey> = {
+  expired: 'login.sso.errors.expired',
+  denied: 'login.sso.errors.denied',
+  failed: 'login.sso.errors.failed',
+  disabled: 'login.sso.errors.disabled',
+  no_email: 'login.sso.errors.no_email',
+  unverified_email: 'login.sso.errors.unverified_email',
+  domain_not_allowed: 'login.sso.errors.domain_not_allowed',
+  not_provisioned: 'login.sso.errors.not_provisioned',
+  inactive: 'login.sso.errors.inactive',
+  rate_limited: 'login.sso.errors.rate_limited',
 };
 
-const ssoErrorMessage = (reason: string): string => (Object.hasOwn(SSO_ERRORS, reason) ? SSO_ERRORS[reason as SsoErrorReason] : SSO_ERRORS.failed);
+const ssoErrorMessage = (reason: string): string => t(Object.hasOwn(SSO_ERRORS, reason) ? SSO_ERRORS[reason as SsoErrorReason] : SSO_ERRORS.failed);
 
 const hasCode = (err: unknown, code: string) => err instanceof ApiError && err.code === code;
 
-const HIGHLIGHTS = [
-  { icon: ChartColumn, text: 'Sales: leads, accounts, pipeline, quotes and forecasts' },
-  { icon: LifeBuoy, text: 'Service: cases, knowledge and SLAs' },
-  { icon: Kanban, text: 'Work: projects, boards, calendars and timelines' },
-  { icon: Users, text: 'People: employees, time off, reviews and hiring' },
-  { icon: Bot, text: 'AI agents that act through the same permissions as you' },
-];
+/** First step of the mobile app: which titoForce server to use. */
+function ConnectServer({ onConnected }: { onConnected: (url: string) => void }) {
+  const [input, setInput] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-/** Only same-origin, in-app paths are allowed as post-login redirects. */
-function safeNext(next: string | null): string {
-  return next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/login') ? next : '/';
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const url = normalizeServerUrl(input);
+    if (!url) {
+      setError(t('orgs.native.invalid'));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setServerUrl(url);
+    try {
+      await api.get('/api/config', { org: null });
+      onConnected(url);
+    } catch {
+      setServerUrl(null);
+      setError(t('orgs.native.unreachable', { url }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <h2 className="text-2xl font-semibold tracking-tight text-slate-900">{t('orgs.native.title')}</h2>
+      <p className="mt-1 text-sm text-slate-500">{t('orgs.native.subtitle')}</p>
+      <form className="mt-6 space-y-4" onSubmit={(e) => void submit(e)}>
+        <FormField label={t('orgs.native.server')} htmlFor="login-server" error={error}>
+          <input
+            id="login-server"
+            type="url"
+            inputMode="url"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            required
+            className="input"
+            placeholder={t('orgs.native.serverPlaceholder')}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+          />
+        </FormField>
+        <Button type="submit" variant="primary" className="w-full" loading={busy}>
+          {t('orgs.native.connect')}
+        </Button>
+      </form>
+    </>
+  );
 }
 
-export default function Login() {
-  const session = useSession();
-  const qc = useQueryClient();
-  const navigate = useNavigate();
+function SignInForm({ next, onRecoveryCodes }: { next: string; onRecoveryCodes: () => void }) {
+  const complete = useCompleteSignIn();
+  const native = isNativeApp();
   const [params, setParams] = useSearchParams();
-  const next = safeNext(params.get('next'));
   const ssoError = params.get('sso_error');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [orgInput, setOrgInput] = useState(() => currentOrganization() ?? '');
+  const org = useDebounced(normalizeSlug(orgInput), 400);
+  const config = usePublicConfig(org || null);
+  const cfg = config.data;
+  const orgError = config.error instanceof ApiError && config.error.code.startsWith('organization_') ? config.error : null;
+  // Once shown (several organizations, or an unknown one was asked for), the field stays while the ID is retyped.
+  const [showOrg, setShowOrg] = useState(false);
+  useEffect(() => {
+    if ((cfg?.multiOrg && !cfg.baseDomain) || orgError) setShowOrg(true);
+  }, [cfg?.multiOrg, cfg?.baseDomain, orgError]);
+  const typing = normalizeSlug(orgInput) !== org;
   const [step, setStep] = useState<Step>({ name: 'password' });
   /** Why the user is back at the password step, such as an expired second step. */
   const [stepError, setStepError] = useState<unknown>(null);
@@ -85,22 +132,16 @@ export default function Login() {
   const heading = useRef<HTMLHeadingElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const shownStep = useRef(step.name);
-  const config = useQuery({ queryKey: ['public-config'], queryFn: () => api.get<PublicConfig>('/api/config'), staleTime: Number.POSITIVE_INFINITY });
-
-  const finish = (s: SessionInfo) => {
-    qc.clear();
-    qc.setQueryData(['session'], { user: s.user, permissions: s.permissions });
-    navigate(next, { replace: true });
-  };
 
   const login = useMutation({
-    mutationFn: (creds: { email: string; password: string }) => api.post<LoginResponse>('/api/auth/login', creds),
-    onSuccess: (res) => {
+    mutationFn: ({ org: target, ...creds }: { email: string; password: string; org: string | null }) =>
+      api.post<LoginResponse>('/api/auth/login', { ...creds, ...(native ? { issueToken: true } : {}) }, { org: target }),
+    onSuccess: (res, { org: target }) => {
       if ('mfaRequired' in res || 'mfaSetupRequired' in res) {
         // Going back starts a new sign-in attempt, which needs the password again.
         setPassword('');
-        setStep('mfaRequired' in res ? { name: 'code', challenge: res.challenge } : { name: 'enroll', challenge: res.challenge });
-      } else finish(res);
+        setStep('mfaRequired' in res ? { name: 'code', challenge: res.challenge, org: target } : { name: 'enroll', challenge: res.challenge, org: target });
+      } else complete(res, next);
     },
   });
 
@@ -121,12 +162,10 @@ export default function Login() {
     return () => window.removeEventListener('pageshow', reset);
   }, []);
 
-  // The user is signed in while their new recovery codes are on screen; Continue takes them into the app.
-  if (session.data && step.name !== 'recovery') return <Navigate to={next} replace />;
-  const cfg = config.data;
-  const providers = cfg?.sso ?? [];
+  const ready = !!cfg && !orgError && !typing;
+  // The mobile app signs in with device tokens, which the browser-based single sign-on flow does not issue.
+  const providers = ready && !native ? cfg.sso : [];
   const busy = login.isPending || redirecting !== null;
-  const text = STEP_TEXT[step.name];
 
   const signIn = (creds: { email: string; password: string }) => {
     setStepError(null);
@@ -140,7 +179,7 @@ export default function Login() {
         { replace: true },
       );
     }
-    login.mutate(creds);
+    login.mutate({ ...creds, org: normalizeSlug(orgInput) || null });
   };
 
   const submit = (e: FormEvent) => {
@@ -150,8 +189,10 @@ export default function Login() {
 
   const startSso = (provider: PublicSsoProvider) => {
     setRedirecting(provider.id);
+    const query = new URLSearchParams({ next });
+    if (cfg?.multiOrg) query.set('org', cfg.organization.slug);
     // A full page load: the server redirects the browser to the identity provider.
-    window.location.assign(`/api/auth/sso/${encodeURIComponent(provider.id)}/start?next=${encodeURIComponent(next)}`);
+    window.location.assign(`/api/auth/sso/${encodeURIComponent(provider.id)}/start?${query}`);
   };
 
   const backToSignIn = (err: unknown = null) => {
@@ -160,135 +201,150 @@ export default function Login() {
   };
 
   const verified = ({ recoveryCodes, ...s }: Verified) => {
-    if (recoveryCodes?.length) setStep({ name: 'recovery', session: s, codes: recoveryCodes });
-    else finish(s);
+    if (recoveryCodes?.length) {
+      onRecoveryCodes();
+      setStep({ name: 'recovery', session: s, codes: recoveryCodes });
+    } else complete(s, next);
   };
 
+  if (step.name !== 'password') {
+    const text = STEP_TEXT[step.name];
+    return (
+      <>
+        <h2 ref={heading} tabIndex={-1} className="text-2xl font-semibold tracking-tight text-slate-900 focus:outline-none">
+          {t(text.title)}
+        </h2>
+        <p className="mt-1 text-sm text-slate-500">{t(text.intro)}</p>
+
+        {step.name === 'code' && (
+          <div className="mt-6 space-y-3">
+            <VerifyForm key={step.challenge} challenge={step.challenge} org={step.org} submitLabel={t('login.mfa.verify')} autoFocus onVerified={verified} onExpired={backToSignIn} />
+            <Button icon={ArrowLeft} className="w-full" onClick={() => backToSignIn()}>
+              {t('login.mfa.back')}
+            </Button>
+          </div>
+        )}
+
+        {step.name === 'enroll' && <EnrollStep key={step.challenge} challenge={step.challenge} org={step.org} onVerified={verified} onExpired={backToSignIn} onBack={() => backToSignIn()} />}
+
+        {step.name === 'recovery' && (
+          <div className="mt-6 space-y-6">
+            <RecoveryCodes codes={step.codes} account={step.session.user.email} />
+            <Button variant="primary" className="w-full" onClick={() => complete(step.session, next)}>
+              {t('common.continue')}
+            </Button>
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
-    <div className="flex min-h-screen bg-slate-50">
-      <div className="relative hidden w-[44%] overflow-hidden bg-gradient-to-br from-indigo-700 via-violet-700 to-fuchsia-700 p-12 text-white lg:flex lg:flex-col">
-        <div className="flex items-center gap-2.5">
-          <img src="/favicon.svg" alt="" className="size-9 rounded-lg bg-white/10 p-1" />
-          <span className="text-xl font-semibold tracking-tight">titoForce</span>
-        </div>
-        <div className="my-auto max-w-md">
-          <h1 className="text-4xl leading-tight font-semibold tracking-tight">The agentic CRM for your whole company.</h1>
-          <p className="mt-4 text-indigo-100">One metadata-driven platform for customers, work and people, with AI agents built in.</p>
-          <ul className="mt-8 space-y-3">
-            {HIGHLIGHTS.map(({ icon: I, text }) => (
-              <li key={text} className="flex items-center gap-3 text-sm text-indigo-50">
-                <span className="flex size-8 items-center justify-center rounded-lg bg-white/10">
-                  <I className="size-4" aria-hidden />
-                </span>
-                {text}
+    <>
+      <h2 ref={heading} tabIndex={-1} className="text-2xl font-semibold tracking-tight text-slate-900 focus:outline-none">
+        {t('login.title')}
+      </h2>
+      {ready && cfg.multiOrg ? (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-500">
+          {t('orgs.signIn.to', { name: cfg.organization.name })}
+          {cfg.organization.kind === 'sandbox' && <Badge color="yellow">{t('orgs.sandbox.badge')}</Badge>}
+        </p>
+      ) : (
+        <p className="mt-1 text-sm text-slate-500">{t('login.subtitle')}</p>
+      )}
+      <form className="mt-6 space-y-4" onSubmit={submit}>
+        <ErrorBanner error={login.error ?? stepError ?? (ssoError ? ssoErrorMessage(ssoError) : null)} />
+        {config.error && !orgError && <ErrorBanner error={config.error} />}
+        {showOrg && (
+          <FormField
+            label={t('orgs.signIn.organization')}
+            htmlFor="login-org"
+            help={orgError ? undefined : t('orgs.signIn.organizationHelp')}
+            error={orgError && !typing ? (orgError.code === 'organization_not_found' ? t('orgs.signIn.notFound', { slug: org }) : orgError.message) : null}
+          >
+            <input
+              id="login-org"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="organization"
+              className="input"
+              value={orgInput}
+              onChange={(e) => setOrgInput(e.target.value)}
+            />
+          </FormField>
+        )}
+        <FormField label={t('common.email')} htmlFor="login-email">
+          <input id="login-email" type="email" autoComplete="username" required className="input" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </FormField>
+        <FormField label={t('common.password')} htmlFor="login-password">
+          <input ref={passwordInput} id="login-password" type="password" autoComplete="current-password" required className="input" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </FormField>
+        <Button type="submit" variant="primary" className="w-full" loading={login.isPending} disabled={(!!orgError && !typing) || redirecting !== null}>
+          {t('login.submit')}
+        </Button>
+      </form>
+
+      {providers.length > 0 && (
+        <div className="mt-6">
+          <Divider>{t('login.sso.or')}</Divider>
+          <ul className="mt-4 space-y-2">
+            {providers.map((p) => (
+              <li key={p.id}>
+                <Button icon={KeyRound} className="w-full" loading={redirecting === p.id} disabled={busy} onClick={() => startSso(p)}>
+                  <span className="min-w-0 truncate">{t('login.sso.signInWith', { name: p.name })}</span>
+                </Button>
               </li>
             ))}
           </ul>
         </div>
-        <p className="text-xs text-indigo-200">Open source · AGPL-3.0</p>
-      </div>
+      )}
 
-      <div className="flex flex-1 items-center justify-center p-6">
-        <div className="w-full max-w-sm">
-          <div className="mb-8 flex items-center gap-2.5 lg:hidden">
-            <img src="/favicon.svg" alt="" className="size-9" />
-            <span className="text-xl font-semibold tracking-tight text-slate-900">titoForce</span>
-          </div>
-          <h2 ref={heading} tabIndex={-1} className="text-2xl font-semibold tracking-tight text-slate-900 focus:outline-none">
-            {text.title}
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">{text.intro}</p>
+      {cfg?.signup && (
+        <p className="mt-4 text-center text-sm text-slate-500">
+          {t('orgs.signIn.noAccount')}{' '}
+          <Link to="/signup" className="font-medium text-indigo-600 hover:text-indigo-500">
+            {t('orgs.signIn.createOrganization')}
+          </Link>
+        </p>
+      )}
 
-          {step.name === 'password' && (
-            <>
-              <form className="mt-6 space-y-4" onSubmit={submit}>
-                <ErrorBanner error={login.error ?? stepError ?? (ssoError ? ssoErrorMessage(ssoError) : null)} />
-                <FormField label="Email" htmlFor="login-email">
-                  <input id="login-email" type="email" autoComplete="username" required className="input" value={email} onChange={(e) => setEmail(e.target.value)} />
-                </FormField>
-                <FormField label="Password" htmlFor="login-password">
-                  <input ref={passwordInput} id="login-password" type="password" autoComplete="current-password" required className="input" value={password} onChange={(e) => setPassword(e.target.value)} />
-                </FormField>
-                <Button type="submit" variant="primary" className="w-full" loading={login.isPending} disabled={redirecting !== null}>
-                  Sign in
-                </Button>
-              </form>
-
-              {providers.length > 0 && (
-                <div className="mt-6">
-                  <Divider>or</Divider>
-                  <ul className="mt-4 space-y-2">
-                    {providers.map((p) => (
-                      <li key={p.id}>
-                        <Button icon={KeyRound} className="w-full" loading={redirecting === p.id} disabled={busy} onClick={() => startSso(p)}>
-                          <span className="min-w-0 truncate">Sign in with {p.name}</span>
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {config.isLoading && (
-                <div className="mt-8 flex justify-center">
-                  <Spinner className="size-4 text-slate-400" />
-                </div>
-              )}
-              {cfg?.demo && (
-                <div className="mt-8">
-                  <Divider>Demo company: sign in as</Divider>
-                  <ul className="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    {cfg.demoLogins.map((d) => (
-                      <li key={d.email}>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setEmail(d.email);
-                            setPassword(cfg.demoPassword ?? '');
-                            signIn({ email: d.email, password: cfg.demoPassword ?? '' });
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-left shadow-xs hover:border-indigo-300 hover:bg-indigo-50/40 disabled:opacity-60"
-                        >
-                          <Avatar name={d.name} size="xs" />
-                          <span className="min-w-0">
-                            <span className="block truncate text-xs font-medium text-slate-800">{d.name}</span>
-                            <span className="block truncate text-[11px] text-slate-500">{d.title}</span>
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="mt-3 text-center text-[11px] text-slate-400">
-                    Demo password: <code className="rounded bg-slate-100 px-1">{cfg.demoPassword}</code>
-                  </p>
-                </div>
-              )}
-            </>
-          )}
-
-          {step.name === 'code' && (
-            <div className="mt-6 space-y-3">
-              <VerifyForm key={step.challenge} challenge={step.challenge} submitLabel="Verify" autoFocus onVerified={verified} onExpired={backToSignIn} />
-              <Button icon={ArrowLeft} className="w-full" onClick={() => backToSignIn()}>
-                Back to sign in
-              </Button>
-            </div>
-          )}
-
-          {step.name === 'enroll' && <EnrollStep key={step.challenge} challenge={step.challenge} onVerified={verified} onExpired={backToSignIn} onBack={() => backToSignIn()} />}
-
-          {step.name === 'recovery' && (
-            <div className="mt-6 space-y-6">
-              <RecoveryCodes codes={step.codes} account={step.session.user.email} />
-              <Button variant="primary" className="w-full" onClick={() => finish(step.session)}>
-                Continue
-              </Button>
-            </div>
-          )}
+      {config.isLoading && (
+        <div className="mt-8 flex justify-center">
+          <Spinner className="size-4 text-slate-400" />
         </div>
-      </div>
-    </div>
+      )}
+      {ready && cfg.demo && (
+        <div className="mt-8">
+          <Divider>{t('login.demo.signInAs')}</Divider>
+          <ul className="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {cfg.demoLogins.map((d) => (
+              <li key={d.email}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setEmail(d.email);
+                    setPassword(cfg.demoPassword ?? '');
+                    signIn({ email: d.email, password: cfg.demoPassword ?? '' });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-left shadow-xs hover:border-indigo-300 hover:bg-indigo-50/40 disabled:opacity-60"
+                >
+                  <Avatar name={d.name} size="xs" />
+                  <span className="min-w-0">
+                    <span className="block truncate text-xs font-medium text-slate-800">{d.name}</span>
+                    <span className="block truncate text-[11px] text-slate-500">{d.title}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-center text-[11px] text-slate-400">
+            {tx('login.demo.password', { password: <code className="rounded bg-slate-100 px-1">{cfg.demoPassword}</code> })}
+          </p>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -303,11 +359,25 @@ function Divider({ children }: { children: ReactNode }) {
 }
 
 /** Checks an authenticator or recovery code for the challenge that the password step returned. */
-function VerifyForm({ challenge, submitLabel, autoFocus, onVerified, onExpired }: { challenge: string; submitLabel: string; autoFocus?: boolean; onVerified: (v: Verified) => void; onExpired: (err: unknown) => void }) {
+function VerifyForm({
+  challenge,
+  org,
+  submitLabel,
+  autoFocus,
+  onVerified,
+  onExpired,
+}: {
+  challenge: string;
+  org: string | null;
+  submitLabel: string;
+  autoFocus?: boolean;
+  onVerified: (v: Verified) => void;
+  onExpired: (err: unknown) => void;
+}) {
   const [code, setCode] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const verify = useMutation({
-    mutationFn: (value: string) => api.post<Verified>('/api/auth/mfa/verify', { challenge, code: value }),
+    mutationFn: (value: string) => api.post<Verified>('/api/auth/mfa/verify', { challenge, code: value, ...(isNativeApp() ? { issueToken: true } : {}) }, { org }),
     onSuccess: (v) => onVerified(v),
     onError: (err) => {
       if (hasCode(err, 'challenge_expired')) onExpired(err);
@@ -335,11 +405,23 @@ function VerifyForm({ challenge, submitLabel, autoFocus, onVerified, onExpired }
 }
 
 /** For users whose role requires two-factor authentication but who have not set it up yet. */
-function EnrollStep({ challenge, onVerified, onExpired, onBack }: { challenge: string; onVerified: (v: Verified) => void; onExpired: (err: unknown) => void; onBack: () => void }) {
+function EnrollStep({
+  challenge,
+  org,
+  onVerified,
+  onExpired,
+  onBack,
+}: {
+  challenge: string;
+  org: string | null;
+  onVerified: (v: Verified) => void;
+  onExpired: (err: unknown) => void;
+  onBack: () => void;
+}) {
   // Every request issues a new secret, so ask once per challenge; the code must come from the secret shown.
   const enrollment = useQuery({
     queryKey: ['mfa-enroll', challenge],
-    queryFn: () => api.post<MfaEnrollment>('/api/auth/mfa/enroll', { challenge }),
+    queryFn: () => api.post<MfaEnrollment>('/api/auth/mfa/enroll', { challenge }, { org }),
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: 0,
     retry: false,
@@ -360,11 +442,53 @@ function EnrollStep({ challenge, onVerified, onExpired, onBack }: { challenge: s
       {!expired && <ErrorBanner error={error} />}
       {enrollment.data && <AuthenticatorSetup enrollment={enrollment.data} />}
       <div className="space-y-3">
-        {enrollment.data && <VerifyForm challenge={challenge} submitLabel="Verify and sign in" onVerified={onVerified} onExpired={onExpired} />}
+        {enrollment.data && <VerifyForm challenge={challenge} org={org} submitLabel={t('login.mfa.verifyAndSignIn')} onVerified={onVerified} onExpired={onExpired} />}
         <Button icon={ArrowLeft} className="w-full" onClick={onBack}>
-          Back to sign in
+          {t('login.mfa.back')}
         </Button>
       </div>
     </div>
+  );
+}
+
+export default function Login() {
+  const session = useSession();
+  const [params] = useSearchParams();
+  const next = safeNext(params.get('next'));
+  const native = isNativeApp();
+  const [server, setServer] = useState(serverUrl);
+  // The user is signed in while their new recovery codes are on screen; Continue takes them into the app.
+  const [showingCodes, setShowingCodes] = useState(false);
+
+  if (session.data && !showingCodes) return <Navigate to={next} replace />;
+  if (native && !server) {
+    return (
+      <AuthLayout>
+        <ConnectServer onConnected={setServer} />
+      </AuthLayout>
+    );
+  }
+  return (
+    <AuthLayout
+      footer={
+        native && (
+          <span className="flex items-center gap-1.5">
+            <span className="max-w-56 truncate">{t('orgs.native.connectedTo', { url: server.replace(/^https?:\/\//, '') })}</span>
+            <button
+              type="button"
+              className="font-medium text-indigo-600 hover:text-indigo-500"
+              onClick={() => {
+                setServerUrl(null);
+                setServer('');
+              }}
+            >
+              {t('orgs.native.change')}
+            </button>
+          </span>
+        )
+      }
+    >
+      <SignInForm key={server} next={next} onRecoveryCodes={() => setShowingCodes(true)} />
+    </AuthLayout>
   );
 }

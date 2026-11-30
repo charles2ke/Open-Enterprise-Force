@@ -8,11 +8,13 @@
     "start": "node src/index.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p .",
-    "db:reset": "node src/cli/reset.ts"
+    "db:reset": "node src/cli/reset.ts",
+    "orgs": "node src/cli/orgs.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^10.1.12",
+    "@fastify/websocket": "^11.3.7",
     "@node-saml/node-saml": "^5.2.0",
     "@titoforce/shared": "*",
     "fastify": "^5.12.8",
@@ -25,6 +27,7 @@
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
     "xml-crypto": "^6.4.0"
   }
 }

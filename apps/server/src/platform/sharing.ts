@@ -1,5 +1,5 @@
-import type { FilterGroup, SharingRule } from '@titoforce/shared';
-import { validateFilter } from '../automation/engine.ts';
+import { type FilterGroup, matchesFilter, type SharingRule } from '@titoforce/shared';
+import { fieldTypes, validateFilter } from '../automation/engine.ts';
 import { type Db, parseJson, type SqlParam } from '../db/database.ts';
 import { badRequest, conflict, newId, notFound, nowIso, placeholders } from '../util.ts';
 import type { MetadataService } from './metadata.ts';
@@ -45,6 +45,8 @@ export interface Predicate {
   sql: string;
   params: SqlParam[];
 }
+
+export type OwnerRoleCache = Map<string, Promise<string | null>>;
 
 /**
  * SQL condition (on the `records` table) for records the user owns or that one of the rules shares. Criteria that no
@@ -108,6 +110,39 @@ export class SharingService {
     return rows.map(toRule).filter((r) => r.shareWith.includes(roleId));
   }
 
+  /**
+   * Whether the principal owns a record in the given state (flattened, see `toFlat`) or one of `rules` shares it: the
+   * in-memory counterpart of `sharedRecordsSql`, for states that are no longer stored (before a change, or deleted).
+   */
+  async sharesState(principal: Principal, object: string, values: Record<string, unknown>, rules: SharingRule[], ownerRoles: OwnerRoleCache = new Map()): Promise<boolean> {
+    const ownerId = typeof values.owner_id === 'string' ? values.owner_id : null;
+    if (ownerId && ownerId === principal.userId) return true;
+    for (const rule of rules) {
+      if (rule.type === 'owner') {
+        if (!ownerId || !rule.ownerRoles.length) continue;
+        let lookup = ownerRoles.get(ownerId);
+        if (!lookup) {
+          lookup = this.users.getUser(ownerId).then((user) => user?.roleId ?? null);
+          ownerRoles.set(ownerId, lookup);
+        }
+        const ownerRole = await lookup;
+        if (ownerRole && rule.ownerRoles.includes(ownerRole)) return true;
+      } else if (rule.criteria?.rules.length) {
+        try {
+          validateFilter(this.metadata, object, rule.criteria);
+        } catch {
+          continue; // criteria on deleted fields share nothing
+        }
+        const types = fieldTypes(this.metadata, object);
+        for (const field of this.metadata.get(object)?.fields ?? []) {
+          if (field.type === 'formula' && field.formulaType === 'checkbox') types[field.apiName] = 'checkbox';
+        }
+        if (matchesFilter(rule.criteria, values, { types, currentUserId: principal.userId })) return true;
+      }
+    }
+    return false;
+  }
+
   async create(input: SharingRuleInput): Promise<SharingRule> {
     const v = await this.validate(input);
     const id = newId('shr');
@@ -142,7 +177,8 @@ export class SharingService {
     if (rule) throw conflict(`Sharing rule "${rule.name}" uses this field`);
   }
 
-  private async validate(input: SharingRuleInput): Promise<SharingRuleInput> {
+  /** Checks a rule against the organization's objects and roles; returns it normalized. */
+  async validate(input: SharingRuleInput): Promise<SharingRuleInput> {
     const def = this.metadata.get(input.object);
     if (!def) throw badRequest(`Unknown object ${input.object}`);
     const name = input.name.trim();
