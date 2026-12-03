@@ -115,6 +115,12 @@ export function formatDate(s: string): string {
   return d ? d.toLocaleDateString(intlLocale(), { month: 'short', day: 'numeric', year: 'numeric' }) : s;
 }
 
+/** Formats a `YYYY-MM` month key (e.g. "Jun 2025") in the UI language; undefined for other keys. */
+export function monthLabel(key: string): string | undefined {
+  const m = /^(\d{4})-(\d{2})$/.exec(key);
+  return m ? new Intl.DateTimeFormat(intlLocale(), { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1)) : undefined;
+}
+
 export function formatDateTime(s: string): string {
   const d = parseDate(s);
   return d ? d.toLocaleString(intlLocale(), { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : s;

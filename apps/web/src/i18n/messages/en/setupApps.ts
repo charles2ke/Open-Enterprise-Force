@@ -17,6 +17,8 @@ export default {
     forecast: { label: 'Forecast', help: 'Sales forecast by owner and period.' },
     /** Page showing the employee hierarchy. */
     orgChart: { label: 'Org Chart', help: 'Employee hierarchy.' },
+    /** Page with receivables, payables, cash flow and the trial balance. */
+    finance: { label: 'Financials', help: 'Receivables, payables, cash flow and trial balance.' },
     reports: { label: 'Reports', help: 'Reports and dashboards.' },
   },
   /** Ways to display a list of records. */

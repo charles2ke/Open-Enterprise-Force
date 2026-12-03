@@ -473,6 +473,7 @@ const PAGE_PATH: Record<string, (app: AppDef) => string> = {
   home: (app) => `/app/${app.id}`,
   forecast: () => '/forecast',
   'org-chart': () => '/org-chart',
+  finance: () => '/finance',
   reports: () => '/reports',
 };
 

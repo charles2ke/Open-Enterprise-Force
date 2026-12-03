@@ -3,9 +3,10 @@ import type { UserDTO } from '@titoforce/shared';
 import type { Services } from '../services.ts';
 import { nowIso } from '../util.ts';
 import { type DemoUserKey, type DemoUsers, seedDemoData } from './demo-data.ts';
-import { meetingFields, standardObjects } from './objects.ts';
-import { standardRoles } from './security.ts';
-import { seedConfiguration } from './setup.ts';
+import { systemPrincipal } from '../platform/principal.ts';
+import { meetingFields, operationsObjects, PRODUCT_FAMILIES, standardObjects } from './objects.ts';
+import { OPERATIONS, OPERATIONS_ROLES, standardRoles } from './security.ts';
+import { installOperationsConfiguration, seedConfiguration } from './setup.ts';
 
 /** Shared password of every demo login. Demo data is for evaluation only — never use it in production. */
 export const DEMO_PASSWORD = 'titoforce';
@@ -20,6 +21,8 @@ export const DEMO_USERS: { key: DemoUserKey; name: string; title: string; roleId
   { key: 'liam', name: "Liam O'Brien", title: 'Marketing Manager', roleId: 'marketing', color: 'pink' },
   { key: 'hannah', name: 'Hannah Kim', title: 'HR Director', roleId: 'hr_manager', color: 'orange' },
   { key: 'noah', name: 'Noah Williams', title: 'Software Engineer', roleId: 'employee', color: 'red' },
+  { key: 'benjamin', name: 'Benjamin Cole', title: 'Finance Director', roleId: 'finance', color: 'yellow' },
+  { key: 'mateo', name: 'Mateo Ruiz', title: 'Operations Manager', roleId: 'operations', color: 'teal' },
 ];
 
 export interface DemoLogin {
@@ -117,6 +120,7 @@ export async function seedIfNeeded(s: Services, log: (msg: string) => void = () 
   const config = await seedConfiguration(s, admin, {
     sales: (users.maria ?? users.admin).id,
     hr: (users.hannah ?? users.admin).id,
+    finance: (users.benjamin ?? users.admin).id,
   });
 
   if (demo) {
@@ -132,17 +136,74 @@ export async function seedIfNeeded(s: Services, log: (msg: string) => void = () 
     await s.notifications.notify([users.admin.id], 'Welcome to titoForce', 'Start in Setup to invite users, then customize objects, automations and agents.', '/setup');
   }
   await setSetting(s, 'demo', demo ? '1' : '0');
+  await setSetting(s, OPERATIONS_INSTALLED, nowIso());
   await setSetting(s, 'seeded_at', nowIso());
   log(`Database ready${demo ? ' (demo company loaded)' : ''}.`);
   return { seeded: true, demo, generatedAdmin };
 }
 
-/** Adds standard fields introduced after a database was seeded. Fields an administrator already created with the same name are left alone. */
+/** Adds standard fields and apps introduced after a database was seeded. Fields an administrator already created with the same name are left alone. */
 export async function upgradeStandardObjects(s: Services): Promise<void> {
+  await addMeetingFields(s);
+  await installOperations(s);
+}
+
+async function addMeetingFields(s: Services): Promise<void> {
   const activity = s.metadata.get('activity');
   if (!activity) return;
   const missing = meetingFields().filter((f) => !activity.fields.some((x) => x.apiName === f.apiName));
   if (!missing.length) return;
   const fields = [...activity.fields, ...missing.map((f, i) => ({ ...f, isCustom: false, sortOrder: activity.fields.length + i }))];
   await s.metadata.saveObject({ ...activity, fields });
+}
+
+/** Setting stamped once the Operations (ERP) app is installed. */
+const OPERATIONS_INSTALLED = 'operations_installed';
+
+/**
+ * Adds the Operations (ERP) app to an organization seeded before it existed: its objects, the "Hardware" product family,
+ * role permissions for the new objects, the Finance and Operations roles and the app configuration. Runs once. Nothing
+ * is installed while custom objects use one of its API names (rename or delete them, then restart).
+ */
+async function installOperations(s: Services): Promise<void> {
+  if (!(await getSetting(s, 'seeded_at')) || (await getSetting(s, OPERATIONS_INSTALLED))) return;
+  const defs = operationsObjects();
+  const clashes = defs.filter((d) => s.metadata.get(d.apiName)?.isCustom).map((d) => d.apiName);
+  if (clashes.length) {
+    console.warn(`The Operations app was not installed: custom objects already use the names ${clashes.join(', ')}.`);
+    return;
+  }
+  s.metadata.validateAll(defs);
+  for (const def of defs) {
+    if (s.metadata.get(def.apiName)) continue;
+    const taken = s.metadata.list().some((o) => o.keyPrefix === def.keyPrefix);
+    await s.metadata.saveObject(taken ? { ...def, keyPrefix: s.metadata.uniqueKeyPrefix(def.apiName) } : def);
+  }
+
+  const product = s.metadata.get('product');
+  const family = product?.fields.find((f) => f.apiName === 'family' && f.type === 'picklist');
+  const newFamilies = PRODUCT_FAMILIES.filter((v) => !family?.options?.some((o) => o.value.toLowerCase() === v.toLowerCase()));
+  if (product && family && newFamilies.length) {
+    const options = [...(family.options ?? []), ...newFamilies.map((value) => ({ value }))];
+    await s.metadata.saveObject({ ...product, fields: product.fields.map((f) => (f === family ? { ...f, options } : f)) });
+  }
+
+  for (const role of standardRoles()) {
+    const existing = await s.users.getRole(role.id);
+    if (!existing) {
+      if (OPERATIONS_ROLES.includes(role.id)) await s.users.upsertRole(role);
+      continue;
+    }
+    const missing = OPERATIONS.filter((o) => !existing.permissions.objects[o]);
+    if (!missing.length) continue;
+    const added = Object.fromEntries(missing.map((o) => [o, role.permissions.objects[o]!]));
+    await s.users.upsertRole({ ...existing, permissions: { ...existing.permissions, objects: { ...existing.permissions.objects, ...added } } });
+  }
+
+  const users = (await s.users.listUsers(false)).filter((u) => u.active);
+  const adminUser = users.find((u) => u.roleId === 'admin');
+  const admin = adminUser ? await s.users.principalForUser(adminUser.id) : systemPrincipal('Upgrade');
+  const approver = users.find((u) => u.roleId === 'finance') ?? adminUser;
+  await installOperationsConfiguration(s, admin, approver?.id ?? null);
+  await setSetting(s, OPERATIONS_INSTALLED, nowIso());
 }

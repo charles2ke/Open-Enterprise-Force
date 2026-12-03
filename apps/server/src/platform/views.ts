@@ -9,7 +9,7 @@ import { assertCanReadObject, assertSetup, objectPermission, type Principal } fr
 export type ListViewInput = Omit<ListViewDef, 'id' | 'ownerId'>;
 
 const VIEW_TYPES: ViewType[] = ['table', 'kanban', 'calendar', 'timeline'];
-const PAGES: AppPage[] = ['home', 'forecast', 'org-chart', 'reports'];
+const PAGES: AppPage[] = ['home', 'forecast', 'org-chart', 'reports', 'finance'];
 const isAdmin = (p: Principal) => !p.permissions || p.permissions.setup;
 
 interface ViewRow {

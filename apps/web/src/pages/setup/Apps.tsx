@@ -18,6 +18,7 @@ const PAGES: { id: AppPage; label: MessageKey; icon: string; help: MessageKey }[
   { id: 'home', label: 'setupApps.pages.home.label', icon: 'house', help: 'setupApps.pages.home.help' },
   { id: 'forecast', label: 'setupApps.pages.forecast.label', icon: 'trending-up', help: 'setupApps.pages.forecast.help' },
   { id: 'org-chart', label: 'setupApps.pages.orgChart.label', icon: 'network', help: 'setupApps.pages.orgChart.help' },
+  { id: 'finance', label: 'setupApps.pages.finance.label', icon: 'landmark', help: 'setupApps.pages.finance.help' },
   { id: 'reports', label: 'setupApps.pages.reports.label', icon: 'chart-column', help: 'setupApps.pages.reports.help' },
 ];
 

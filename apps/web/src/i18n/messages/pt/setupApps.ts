@@ -11,6 +11,7 @@ export default {
     home: { label: 'Início', help: 'O painel inicial e o assistente do aplicativo.' },
     forecast: { label: 'Previsão', help: 'Previsão de vendas por proprietário e período.' },
     orgChart: { label: 'Organograma', help: 'Hierarquia de funcionários.' },
+    finance: { label: 'Finanças', help: 'Contas a receber, contas a pagar, fluxo de caixa e balancete.' },
     reports: { label: 'Relatórios', help: 'Relatórios e painéis.' },
   },
   views: {

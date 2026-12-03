@@ -1,4 +1,4 @@
-import type { CrmRecord, FieldDef, ObjectDef, QueryResponse, RecordResponse, RefMap } from '@titoforce/shared';
+import { type CrmRecord, type FieldDef, numberFormat, type ObjectDef, type QueryResponse, type RecordResponse, type RefMap } from '@titoforce/shared';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRightLeft } from 'lucide-react';
 import { type DragEvent, useMemo, useState } from 'react';
@@ -144,7 +144,8 @@ export function KanbanView({ def, base, groupBy, columns: listCols }: { def: Obj
   });
   const records = query.data?.records ?? [];
   const refs = query.data?.refs ?? {};
-  const sumField = def.fields.find((f) => f.type === 'currency');
+  // Columns total the board's first money column (a formula or roll-up can be the amount), else the object's first currency field.
+  const sumField = listCols.map((c) => fieldDef(def, c)).find((f) => !!f && numberFormat(f) === 'currency') ?? def.fields.find((f) => f.type === 'currency');
   const cardFields = useMemo(
     () =>
       listCols

@@ -85,4 +85,6 @@ export function analyticsRoutes(app: FastifyInstance, s: Services): void {
   });
 
   app.get('/api/org-chart', async (req) => s.hr.orgChart(principalOf(req)));
+
+  app.get('/api/finance', async (req) => s.finance.summary(principalOf(req)));
 }

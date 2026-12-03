@@ -386,7 +386,7 @@ export type SsoErrorReason =
 
 // ---------- Apps ----------
 
-export type AppPage = 'home' | 'forecast' | 'org-chart' | 'reports';
+export type AppPage = 'home' | 'forecast' | 'org-chart' | 'reports' | 'finance';
 
 export type AppNavItem =
   | { type: 'object'; object: string; label?: string; view?: ViewType }

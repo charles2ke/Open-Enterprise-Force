@@ -4,9 +4,10 @@ import { useMemo } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useSearchParams } from 'react-router';
 import { api } from '../api.ts';
+import { Kpi } from '../components/Kpi.tsx';
 import { Card, cx, ErrorBanner, Loading } from '../components/ui.tsx';
 import { intlLocale, type MessageKey, t } from '../i18n/index.ts';
-import { formatCompact, formatNumber } from '../lib/format.ts';
+import { formatCompact, formatNumber, monthLabel } from '../lib/format.ts';
 import { useObjectDef } from '../lib/hooks.ts';
 
 interface ForecastRow {
@@ -28,27 +29,6 @@ const SERIES: { key: keyof ForecastRow; label: MessageKey; color: string }[] = [
 ];
 
 const money = (n: number) => formatNumber(n, 'currency', 0);
-
-/** Month rows are keyed `YYYY-MM`; their label is formatted in the UI language. */
-function monthLabel(key: string): string | undefined {
-  const m = /^(\d{4})-(\d{2})$/.exec(key);
-  return m ? new Intl.DateTimeFormat(intlLocale(), { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1)) : undefined;
-}
-
-function Kpi({ label, value, hint, icon: IconCmp, tone }: { label: string; value: string; hint?: string; icon: typeof Target; tone: string }) {
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4">
-      <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
-        <span className={cx('grid size-6 place-items-center rounded-md', tone)}>
-          <IconCmp className="size-3.5" aria-hidden />
-        </span>
-        {label}
-      </div>
-      <p className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">{value}</p>
-      {hint && <p className="mt-0.5 text-xs text-slate-400">{hint}</p>}
-    </div>
-  );
-}
 
 export default function Forecast() {
   const [params, setParams] = useSearchParams();

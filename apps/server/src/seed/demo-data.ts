@@ -3,9 +3,10 @@ import { scoreLead } from '../ai/tools.ts';
 import type { Principal } from '../platform/principal.ts';
 import type { Services } from '../services.ts';
 import { addDays, isoDate } from '../util.ts';
+import { seedOperationsData } from './demo-operations.ts';
 import type { SeededProcesses } from './setup.ts';
 
-export type DemoUserKey = 'admin' | 'maria' | 'james' | 'priya' | 'sofia' | 'liam' | 'hannah' | 'noah';
+export type DemoUserKey = 'admin' | 'maria' | 'james' | 'priya' | 'sofia' | 'liam' | 'hannah' | 'noah' | 'benjamin' | 'mateo';
 export type DemoUsers = Record<DemoUserKey, UserDTO>;
 
 /** Probability and forecast category per stage; mirrors the "Opportunity stage defaults" automation. */
@@ -212,6 +213,7 @@ const DEPARTMENTS: [string, string, string][] = [
   ['marketing', 'Marketing', 'MK-500'],
   ['people', 'People', 'PE-600'],
   ['finance', 'Finance', 'FI-700'],
+  ['ops', 'Operations', 'OP-800'],
 ];
 
 // [key, first, last, title, department, manager, user, location, status, type, hired (days ago), salary, pto balance]
@@ -233,11 +235,13 @@ const EMPLOYEES: [string, string, string, string, string, string | null, DemoUse
   ['zoe', 'Zoe', 'Martinez', 'Recruiter', 'people', 'hannah', null, 'Remote', 'Active', 'Contractor', 150, 85_000, 0],
   ['liam', 'Liam', "O'Brien", 'Marketing Manager', 'marketing', 'olivia', 'liam', 'Boston', 'Active', 'Full-time', 800, 130_000, 17],
   ['ava', 'Ava', 'Nguyen', 'Content Marketer', 'marketing', 'liam', null, 'Boston', 'Active', 'Part-time', 300, 55_000, 10],
-  ['benjamin', 'Benjamin', 'Cole', 'Finance Director', 'finance', 'olivia', null, 'New York', 'Active', 'Full-time', 2000, 200_000, 19],
+  ['benjamin', 'Benjamin', 'Cole', 'Finance Director', 'finance', 'olivia', 'benjamin', 'New York', 'Active', 'Full-time', 2000, 200_000, 19],
   ['emma', 'Emma', 'Johansson', 'Accountant', 'finance', 'benjamin', null, 'New York', 'Active', 'Full-time', 600, 80_000, 20],
+  ['mateo', 'Mateo', 'Ruiz', 'Operations Manager', 'ops', 'olivia', 'mateo', 'Reno', 'Active', 'Full-time', 1100, 145_000, 18],
+  ['nina', 'Nina', 'Kowalski', 'Warehouse Lead', 'ops', 'mateo', null, 'Reno', 'Active', 'Full-time', 420, 68_000, 15],
   ['ryan', 'Ryan', 'Foster', 'Sales Development Representative', 'sales', 'maria', null, 'Austin', 'Terminated', 'Full-time', 500, 68_000, 0],
 ];
-const DEPARTMENT_HEADS: Record<string, string> = { exec: 'olivia', sales: 'maria', cs: 'daniel', eng: 'raj', marketing: 'liam', people: 'hannah', finance: 'benjamin' };
+const DEPARTMENT_HEADS: Record<string, string> = { exec: 'olivia', sales: 'maria', cs: 'daniel', eng: 'raj', marketing: 'liam', people: 'hannah', finance: 'benjamin', ops: 'mateo' };
 
 // [key, project, name, status, priority, assignee, start, due (days from today), estimate hours, tags]
 const WORK_ITEMS: [string, string, string, string, string, DemoUserKey, number, number, number, string[]][] = [
@@ -661,6 +665,9 @@ export async function seedDemoData(s: Services, users: DemoUsers, processes: See
     });
   }
 
+  // ----- Operations -----
+  await seedOperationsData({ s, users, make, ref, day, ago, as, nextPhone });
+
   // ----- Pending approvals (these run the processes' submit actions) -----
   await s.approvals.submit(await s.users.principalForUser(users.priya.id), ref('quo:globex'), {
     processId: processes.quoteDiscount,
@@ -671,5 +678,9 @@ export async function seedDemoData(s: Services, users: DemoUsers, processes: See
   await s.approvals.submit(await s.users.principalForUser(users.liam.id), ref('req:pmm'), {
     processId: processes.requisition,
     comment: 'Needed for the AI agents launch.',
+  });
+  await s.approvals.submit(await s.users.principalForUser(users.mateo.id), ref('pur:3004'), {
+    processId: processes.purchaseOrder,
+    comment: 'Rotterdam is below the reorder point for gateways.',
   });
 }

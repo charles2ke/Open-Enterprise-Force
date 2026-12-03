@@ -1,4 +1,4 @@
-import type { AppNavItem, AutomationAction, FilterGroup, FilterRule, ListViewDef, ReportDef } from '@titoforce/shared';
+import type { AppNavItem, AppPage, AutomationAction, FilterGroup, FilterRule, ListViewDef, ReportDef } from '@titoforce/shared';
 import type { AgentInput } from '../ai/runtime.ts';
 import type { ReportInput } from '../analytics/reports.ts';
 import type { AutomationInput } from '../automation/engine.ts';
@@ -13,6 +13,7 @@ export const AGENT_IDS = {
   dealCoach: 'agt_deal_coach',
   hrAssistant: 'agt_hr_assistant',
   projectManager: 'agt_project_manager',
+  operations: 'agt_ops_assistant',
 } as const;
 
 const READ_TOOLS = [
@@ -136,18 +137,39 @@ function agents(): (AgentInput & { id: string })[] {
       color: 'purple',
       active: true,
     },
+    {
+      id: AGENT_IDS.operations,
+      name: 'Operations Assistant',
+      description: 'Answers questions about orders, stock, purchasing, invoices and payables, and drafts purchase orders, sales orders and invoices for review.',
+      instructions: [
+        'You help the finance and operations teams.',
+        '- Check stock with inventory items (on hand, reorder point, needs reorder) and name the items that need reordering.',
+        '- Report open sales orders, shipments, overdue invoices and bills due, with amounts and dates.',
+        '- When asked, draft purchase orders, sales orders or invoices together with their lines, and submit purchase orders for approval.',
+        '- Never mark invoices or bills as paid; payments are recorded by finance.',
+        '- List every record you created or changed.',
+      ].join('\n'),
+      tools: [...READ_TOOLS.filter((t) => t !== 'search_knowledge'), 'create_record', 'update_record', 'log_activity', 'submit_for_approval', 'send_notification'],
+      autonomy: 'approval_required',
+      icon: 'factory',
+      color: 'green',
+      active: true,
+    },
   ];
 }
 
 export interface Approvers {
   sales: string;
   hr: string;
+  /** Approves purchase orders. */
+  finance: string;
 }
 
 export interface SeededProcesses {
   quoteDiscount: string;
   timeOff: string;
   requisition: string;
+  purchaseOrder: string;
 }
 
 async function approvalProcesses(s: Services, approvers: Approvers): Promise<SeededProcesses> {
@@ -191,7 +213,23 @@ async function approvalProcesses(s: Services, approvers: Approvers): Promise<See
     onReject: [{ type: 'update_record', fields: { status: 'Draft' } }],
     active: true,
   });
-  return { quoteDiscount: quote.id, timeOff: timeOff.id, requisition: req.id };
+  const purchaseOrder = await purchaseOrderProcess(s, approvers.finance);
+  return { quoteDiscount: quote.id, timeOff: timeOff.id, requisition: req.id, purchaseOrder };
+}
+
+async function purchaseOrderProcess(s: Services, approverId: string): Promise<string> {
+  const process = await s.approvals.createProcess({
+    name: 'Purchase order approval',
+    description: 'Finance approves purchase orders before they are sent to the vendor.',
+    object: 'purchase_order',
+    entryConditions: all({ field: 'status', op: 'in', value: ['Draft', 'Rejected'] }),
+    approver: { type: 'user', userId: approverId },
+    onSubmit: [{ type: 'update_record', fields: { status: 'Pending Approval' } }],
+    onApprove: [{ type: 'update_record', fields: { status: 'Approved', approved_date: '{{TODAY()}}' } }],
+    onReject: [{ type: 'update_record', fields: { status: 'Rejected' } }],
+    active: true,
+  });
+  return process.id;
 }
 
 function automations(processes: SeededProcesses): AutomationInput[] {
@@ -334,6 +372,152 @@ function automations(processes: SeededProcesses): AutomationInput[] {
       ],
       active: true,
     },
+    ...operationsAutomations(),
+  ];
+}
+
+const money = (expr: string) => `{{CONCAT('$', TEXT(ROUND(BLANKVALUE(${expr}, 0), 2)))}}`;
+const paidStatus = (lookup: string) => `{{IF(BLANKVALUE(related.${lookup}.balance_due, 0) <= 0, 'Paid', 'Partially Paid')}}`;
+
+function operationsAutomations(): AutomationInput[] {
+  const notify = (to: string, title: string, body?: string): AutomationAction => ({ type: 'notify', to, title, body });
+  return [
+    {
+      name: 'Invoice due date from terms',
+      description: 'Sets the due date from the invoice date and payment terms (Net 15, 30 or 60).',
+      object: 'invoice',
+      trigger: { type: 'saved', watchFields: ['invoice_date', 'payment_terms'] },
+      conditions: all({ field: 'invoice_date', op: 'is_not_empty' }, { field: 'payment_terms', op: 'is_not_empty' }),
+      actions: [
+        {
+          type: 'update_record',
+          fields: { due_date: "{{ADD_DAYS(record.invoice_date, CASE(record.payment_terms, 'Net 15', 15, 'Net 30', 30, 'Net 60', 60, 0))}}" },
+        },
+      ],
+      active: true,
+    },
+    {
+      name: 'Apply customer payments',
+      description: 'Marks the invoice Paid or Partially Paid when an incoming payment is recorded against it.',
+      object: 'payment',
+      trigger: { type: 'saved', watchFields: ['amount', 'invoice'] },
+      conditions: all({ field: 'invoice', op: 'is_not_empty' }),
+      actions: [{ type: 'update_related', lookupField: 'invoice', fields: { status: paidStatus('invoice') } }],
+      active: true,
+    },
+    {
+      name: 'Apply vendor payments',
+      description: 'Marks the vendor bill Paid or Partially Paid when an outgoing payment is recorded against it.',
+      object: 'payment',
+      trigger: { type: 'saved', watchFields: ['amount', 'vendor_bill'] },
+      conditions: all({ field: 'vendor_bill', op: 'is_not_empty' }),
+      actions: [{ type: 'update_related', lookupField: 'vendor_bill', fields: { status: paidStatus('vendor_bill') } }],
+      active: true,
+    },
+    {
+      name: 'Invoice paid',
+      description: 'Tells the invoice owner when an invoice is paid in full.',
+      object: 'invoice',
+      trigger: { type: 'updated', watchFields: ['status'] },
+      conditions: all({ field: 'status', op: 'eq', value: 'Paid' }),
+      actions: [notify('owner', '💰 Invoice paid: {{record.name}}', `{{related.account.name}} paid ${money('record.total')}.`)],
+      active: true,
+    },
+    {
+      name: 'Receive goods into stock',
+      description: 'Adds a receipt stock movement for every goods receipt and updates the purchase order to Partially Received or Received.',
+      object: 'goods_receipt',
+      trigger: { type: 'created' },
+      conditions: null,
+      actions: [
+        {
+          type: 'create_record',
+          object: 'stock_movement',
+          fields: {
+            name: 'Receipt {{record.name}}',
+            inventory_item: '{{record.inventory_item}}',
+            type: 'Receipt',
+            quantity: '{{record.quantity}}',
+            movement_date: '{{record.received_date}}',
+            goods_receipt: '{{record.id}}',
+          },
+        },
+        {
+          type: 'update_related',
+          lookupField: 'purchase_order',
+          fields: {
+            status: "{{IF(BLANKVALUE(related.purchase_order.quantity_received, 0) >= BLANKVALUE(related.purchase_order.quantity_ordered, 0), 'Received', 'Partially Received')}}",
+          },
+        },
+      ],
+      active: true,
+    },
+    {
+      name: 'Track last stock movement',
+      description: 'Links the inventory item to its latest stock movement and stamps the movement date.',
+      object: 'stock_movement',
+      trigger: { type: 'created' },
+      conditions: null,
+      actions: [{ type: 'update_related', lookupField: 'inventory_item', fields: { last_movement: '{{record.id}}', last_movement_date: '{{record.movement_date}}' } }],
+      active: true,
+    },
+    {
+      name: 'Low stock alert',
+      description: 'Notifies the item owner when stock moves and is at or below the reorder point.',
+      object: 'inventory_item',
+      trigger: { type: 'updated', watchFields: ['last_movement'] },
+      conditions: all({ field: 'needs_reorder', op: 'eq', value: true }),
+      actions: [
+        notify(
+          'owner',
+          '📦 Low stock: {{record.name}}',
+          '{{BLANKVALUE(record.on_hand, 0)}} on hand, reorder point {{record.reorder_point}}. Suggested order: {{BLANKVALUE(record.reorder_quantity, record.reorder_point)}} units.',
+        ),
+      ],
+      active: true,
+    },
+    {
+      name: 'Ship sales orders',
+      description: 'Moves the sales order to Shipped and stamps the ship date when its shipment ships.',
+      object: 'shipment',
+      trigger: { type: 'saved', watchFields: ['status'] },
+      conditions: all({ field: 'status', op: 'eq', value: 'Shipped' }),
+      actions: [
+        { type: 'update_record', fields: { ship_date: '{{BLANKVALUE(record.ship_date, TODAY())}}' } },
+        { type: 'update_related', lookupField: 'sales_order', fields: { status: 'Shipped' } },
+      ],
+      active: true,
+    },
+    {
+      name: 'Deliver sales orders',
+      description: 'Moves the sales order to Delivered and stamps the delivery date when its shipment is delivered.',
+      object: 'shipment',
+      trigger: { type: 'saved', watchFields: ['status'] },
+      conditions: all({ field: 'status', op: 'eq', value: 'Delivered' }),
+      actions: [
+        { type: 'update_record', fields: { delivered_date: '{{BLANKVALUE(record.delivered_date, TODAY())}}' } },
+        { type: 'update_related', lookupField: 'sales_order', fields: { status: 'Delivered' } },
+      ],
+      active: true,
+    },
+    {
+      name: 'Order shipped',
+      description: 'Tells the sales order owner when the order ships.',
+      object: 'sales_order',
+      trigger: { type: 'updated', watchFields: ['status'] },
+      conditions: all({ field: 'status', op: 'eq', value: 'Shipped' }),
+      actions: [notify('owner', '🚚 Order shipped: {{record.name}}', `{{related.account.name}} · ${money('record.total')}`)],
+      active: true,
+    },
+    {
+      name: 'Ready to invoice',
+      description: 'Asks finance to invoice an order once it is delivered.',
+      object: 'sales_order',
+      trigger: { type: 'updated', watchFields: ['status'] },
+      conditions: all({ field: 'status', op: 'eq', value: 'Delivered' }),
+      actions: [notify('role:finance', '🧾 Ready to invoice: {{record.name}}', `{{related.account.name}} received order {{record.name}} (${money('record.total')}).`)],
+      active: true,
+    },
   ];
 }
 
@@ -378,6 +562,28 @@ function reports(): ReportSeed[] {
     { key: 'candidates_stage', app: 'people', name: 'Recruiting funnel', object: 'candidate', filters: null, groupBy: { field: 'stage' }, metric: { fn: 'count' }, chart: 'funnel' },
     { key: 'open_roles_kpi', app: 'people', name: 'Open positions', object: 'job_requisition', filters: all({ field: 'status', op: 'eq', value: 'Open' }), groupBy: null, metric: { fn: 'sum', field: 'openings' }, chart: 'kpi' },
     { key: 'time_off_type', app: 'people', name: 'Approved time off by type (days)', object: 'time_off_request', filters: all({ field: 'status', op: 'eq', value: 'Approved' }), groupBy: { field: 'type' }, metric: { fn: 'sum', field: 'days' }, chart: 'pie' },
+    ...operationsReports(),
+  ];
+}
+
+const OPEN_INVOICE: FilterRule = { field: 'status', op: 'in', value: ['Sent', 'Partially Paid'] };
+const OPEN_BILL: FilterRule = { field: 'status', op: 'in', value: ['Approved', 'Partially Paid'] };
+const OPEN_ORDER: FilterRule = { field: 'status', op: 'in', value: ['Confirmed', 'In Fulfillment'] };
+const LOW_STOCK: FilterRule = { field: 'needs_reorder', op: 'eq', value: true };
+
+function operationsReports(): ReportSeed[] {
+  const app = 'operations';
+  return [
+    { key: 'ar_open_kpi', app, name: 'Open receivables', object: 'invoice', filters: all(OPEN_INVOICE), groupBy: null, metric: { fn: 'sum', field: 'balance_due' }, chart: 'kpi' },
+    { key: 'ap_open_kpi', app, name: 'Open payables', object: 'vendor_bill', filters: all(OPEN_BILL), groupBy: null, metric: { fn: 'sum', field: 'balance_due' }, chart: 'kpi' },
+    { key: 'inventory_value_kpi', app, name: 'Inventory value', object: 'inventory_item', filters: null, groupBy: null, metric: { fn: 'sum', field: 'stock_value' }, chart: 'kpi' },
+    { key: 'invoiced_month', app, name: 'Invoiced by month', object: 'invoice', filters: all({ field: 'status', op: 'not_in', value: ['Draft', 'Void'] }), groupBy: { field: 'invoice_date', interval: 'month' }, metric: { fn: 'sum', field: 'total' }, chart: 'column' },
+    { key: 'orders_status', app, name: 'Order value by status', object: 'sales_order', filters: all({ field: 'status', op: 'neq', value: 'Cancelled' }), groupBy: { field: 'status' }, metric: { fn: 'sum', field: 'total' }, chart: 'bar' },
+    { key: 'spend_vendor', app, name: 'Purchasing by vendor', object: 'purchase_order', filters: all({ field: 'status', op: 'not_in', value: ['Draft', 'Rejected', 'Cancelled'] }), groupBy: { field: 'vendor' }, metric: { fn: 'sum', field: 'total' }, chart: 'bar', sort: 'value_desc' },
+    { key: 'stock_warehouse', app, name: 'Stock value by warehouse', object: 'inventory_item', filters: null, groupBy: { field: 'warehouse' }, metric: { fn: 'sum', field: 'stock_value' }, chart: 'donut', sort: 'value_desc' },
+    { key: 'open_orders_kpi', app, name: 'Open sales orders', object: 'sales_order', filters: all(OPEN_ORDER), groupBy: null, metric: { fn: 'sum', field: 'total' }, chart: 'kpi' },
+    { key: 'low_stock_kpi', app, name: 'Items below reorder point', object: 'inventory_item', filters: all(LOW_STOCK), groupBy: null, metric: { fn: 'count' }, chart: 'kpi' },
+    { key: 'po_status', app, name: 'Purchase orders by status', object: 'purchase_order', filters: null, groupBy: { field: 'status' }, metric: { fn: 'count' }, chart: 'donut' },
   ];
 }
 
@@ -412,9 +618,26 @@ const DASHBOARDS: { app: string; name: string; description: string; widgets: [st
     description: 'Headcount, recruiting and time off.',
     widgets: [['headcount_kpi', 1], ['open_roles_kpi', 1], ['employment_type', 1], ['headcount_dept', 2], ['candidates_stage', 1], ['time_off_type', 3]],
   },
+  {
+    app: 'operations',
+    name: 'Operations Overview',
+    description: 'Receivables, payables, inventory and order flow.',
+    widgets: [
+      ['ar_open_kpi', 1],
+      ['ap_open_kpi', 1],
+      ['inventory_value_kpi', 1],
+      ['invoiced_month', 2],
+      ['orders_status', 1],
+      ['spend_vendor', 2],
+      ['stock_warehouse', 1],
+      ['open_orders_kpi', 1],
+      ['low_stock_kpi', 1],
+      ['po_status', 1],
+    ],
+  },
 ];
 
-const page = (p: 'home' | 'forecast' | 'org-chart' | 'reports', label: string, icon: string): AppNavItem => ({ type: 'page', page: p, label, icon });
+const page = (p: AppPage, label: string, icon: string): AppNavItem => ({ type: 'page', page: p, label, icon });
 const object = (o: string, label?: string): AppNavItem => ({ type: 'object', object: o, label });
 
 /** Apps every organization starts with (their labels have built-in translations). */
@@ -480,20 +703,48 @@ export const STANDARD_APPS: { id: string; name: string; description: string; ico
       page('reports', 'Reports', 'bar-chart-3'),
     ],
   },
+  {
+    id: 'operations',
+    name: 'Operations',
+    description: 'ERP: orders, inventory, purchasing, invoicing and accounting.',
+    icon: 'factory',
+    color: 'green',
+    nav: [
+      page('home', 'Home', 'home'),
+      object('sales_order'),
+      object('shipment'),
+      object('inventory_item'),
+      object('warehouse'),
+      object('stock_movement'),
+      object('purchase_order'),
+      object('goods_receipt'),
+      object('vendor'),
+      object('invoice'),
+      object('vendor_bill'),
+      object('payment'),
+      object('journal_entry'),
+      object('gl_account'),
+      object('product'),
+      object('account', 'Customers'),
+      page('finance', 'Financials', 'landmark'),
+      page('reports', 'Reports', 'bar-chart-3'),
+    ],
+  },
 ];
 
+const v = (object: string, name: string, extra: Partial<ListViewInput>): ListViewInput => ({
+  object,
+  name,
+  shared: true,
+  filters: null,
+  sort: null,
+  columns: null,
+  viewType: 'table',
+  groupBy: null,
+  ...extra,
+});
+
 function listViews(): ListViewInput[] {
-  const v = (object: string, name: string, extra: Partial<ListViewInput>): ListViewInput => ({
-    object,
-    name,
-    shared: true,
-    filters: null,
-    sort: null,
-    columns: null,
-    viewType: 'table',
-    groupBy: null,
-    ...extra,
-  });
   return [
     v('lead', 'Hot Leads', {
       filters: all({ field: 'rating', op: 'eq', value: 'Hot' }, { field: 'status', op: 'not_in', value: ['Converted', 'Unqualified'] }),
@@ -536,6 +787,29 @@ function listViews(): ListViewInput[] {
     v('time_off_request', 'Team Calendar', { viewType: 'calendar', groupBy: 'start_date', filters: all({ field: 'status', op: 'in', value: ['Submitted', 'Approved'] }) }),
     v('job_requisition', 'Open Roles', { filters: all({ field: 'status', op: 'eq', value: 'Open' }) }),
     v('candidate', 'Candidate Pipeline', { viewType: 'kanban', groupBy: 'stage' }),
+    ...operationsListViews(),
+  ];
+}
+
+function operationsListViews(): ListViewInput[] {
+  return [
+    v('sales_order', 'Order Board', { viewType: 'kanban', groupBy: 'status', columns: ['name', 'account', 'total', 'requested_date', 'status', 'owner_id'] }),
+    v('sales_order', 'Open Orders', { filters: all(OPEN_ORDER), sort: { field: 'requested_date', dir: 'asc' } }),
+    v('shipment', 'Shipment Board', { viewType: 'kanban', groupBy: 'status' }),
+    v('inventory_item', 'Low Stock', {
+      filters: all(LOW_STOCK),
+      sort: { field: 'on_hand', dir: 'asc' },
+      columns: ['name', 'warehouse', 'on_hand', 'reorder_point', 'reorder_quantity', 'last_movement_date'],
+    }),
+    v('stock_movement', 'Last 30 Days', { filters: all({ field: 'movement_date', op: 'eq', value: 'LAST_N_DAYS:30' }), sort: { field: 'movement_date', dir: 'desc' } }),
+    v('purchase_order', 'PO Board', { viewType: 'kanban', groupBy: 'status', columns: ['name', 'vendor', 'total', 'expected_date', 'status', 'owner_id'] }),
+    v('purchase_order', 'Awaiting Approval', { filters: all({ field: 'status', op: 'eq', value: 'Pending Approval' }) }),
+    v('purchase_order', 'Delivery Timeline', { viewType: 'timeline' }),
+    v('invoice', 'Open Invoices', { filters: all(OPEN_INVOICE), sort: { field: 'due_date', dir: 'asc' } }),
+    v('invoice', 'Overdue Invoices', { filters: all(OPEN_INVOICE, { field: 'due_date', op: 'lt', value: 'TODAY' }), sort: { field: 'due_date', dir: 'asc' } }),
+    v('vendor_bill', 'Bills to Pay', { filters: all(OPEN_BILL), sort: { field: 'due_date', dir: 'asc' } }),
+    v('payment', 'Payment Calendar', { viewType: 'calendar', groupBy: 'payment_date' }),
+    v('journal_entry', 'Draft Entries', { filters: all({ field: 'status', op: 'eq', value: 'Draft' }) }),
   ];
 }
 
@@ -553,20 +827,50 @@ export async function seedConfiguration(s: Services, admin: Principal, approvers
   for (const a of automations(processes)) await s.automations.create(a, admin.userId);
 
   const byKey: Record<string, ReportDef> = {};
-  for (const { key, ...r } of reports()) {
-    byKey[key] = await s.analytics.createReport({ description: '', sort: 'natural', limit: null, ...r }, admin.userId);
-  }
+  for (const r of reports()) byKey[r.key] = await createReport(s, r, admin.userId);
   const dashboards: Record<string, string> = {};
-  for (const d of DASHBOARDS) {
-    const created = await s.analytics.createDashboard(
-      { name: d.name, description: d.description, app: d.app, widgets: d.widgets.map(([key, size]) => ({ reportId: byKey[key]!.id, size })) },
-      admin.userId,
-    );
-    dashboards[d.app] = created.id;
-  }
+  for (const d of DASHBOARDS) dashboards[d.app] = await createDashboard(s, d, byKey, admin.userId);
   let order = 1;
   for (const app of STANDARD_APPS) await s.apps.save(admin, { ...app, dashboardId: dashboards[app.id] ?? null, sortOrder: order++ });
   const views: ListViewDef[] = [];
   for (const view of listViews()) views.push(await s.views.create(admin, view));
   return { processes, reports: byKey, dashboards, views };
+}
+
+const createReport = (s: Services, { key: _key, ...r }: ReportSeed, userId: string | null) =>
+  s.analytics.createReport({ description: '', sort: 'natural', limit: null, ...r }, userId);
+
+async function createDashboard(s: Services, d: (typeof DASHBOARDS)[number], byKey: Record<string, ReportDef>, userId: string | null): Promise<string> {
+  const widgets = d.widgets.filter(([key]) => byKey[key]).map(([key, size]) => ({ reportId: byKey[key]!.id, size }));
+  return (await s.analytics.createDashboard({ name: d.name, description: d.description, app: d.app, widgets }, userId)).id;
+}
+
+/**
+ * Adds the Operations (ERP) configuration to an organization seeded before the Operations app existed: its agent, approval
+ * process, automations, reports, dashboard, app and list views. Parts that already exist (matched by id or name) are kept.
+ */
+export async function installOperationsConfiguration(s: Services, admin: Principal, approverId: string | null): Promise<void> {
+  const { id: agentId, ...agent } = agents().find((a) => a.id === AGENT_IDS.operations)!;
+  if (!(await s.agents.list()).some((a) => a.id === agentId)) await s.agents.create(admin, agent, { id: agentId, builtIn: true });
+  if (approverId && !(await s.approvals.listProcesses('purchase_order')).length) await purchaseOrderProcess(s, approverId);
+  const automationNames = new Set((await s.automations.list()).map((a) => a.name));
+  for (const a of operationsAutomations()) if (!automationNames.has(a.name)) await s.automations.create(a, admin.userId);
+
+  const app = STANDARD_APPS.find((a) => a.id === 'operations')!;
+  const dashboard = DASHBOARDS.find((d) => d.app === app.id)!;
+  let dashboardId = (await s.analytics.listDashboards()).find((d) => d.app === app.id && d.name === dashboard.name)?.id ?? null;
+  if (!dashboardId) {
+    const existing = new Map((await s.analytics.listReports(app.id)).map((r) => [r.name, r]));
+    const byKey: Record<string, ReportDef> = {};
+    for (const r of operationsReports()) byKey[r.key] = existing.get(r.name) ?? (await createReport(s, r, admin.userId));
+    dashboardId = await createDashboard(s, dashboard, byKey, admin.userId);
+  }
+  const apps = await s.apps.list();
+  if (!apps.some((a) => a.id === app.id)) {
+    await s.apps.save(admin, { ...app, dashboardId, sortOrder: Math.max(0, ...apps.map((a) => a.sortOrder ?? 0)) + 1 });
+  }
+  for (const view of operationsListViews()) {
+    const views = await s.views.list(admin, view.object);
+    if (!views.some((x) => x.shared && x.name === view.name)) await s.views.create(admin, view);
+  }
 }
