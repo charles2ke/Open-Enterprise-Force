@@ -1,12 +1,17 @@
 # titoForce
 
-**An open-source, agentic CRM and work platform.** Sales, service, marketing, work management and HR run on one
-metadata-driven core. AI agents work through the same permissions, approvals and audit trail as people.
+**An open-source, agentic CRM, ERP and work platform.** Sales, service, marketing, operations (orders, inventory,
+purchasing and accounting), work management and HR run on one metadata-driven core. AI agents work through the same
+permissions, approvals and audit trail as people.
 
 titoForce takes ideas from Salesforce, Microsoft Dynamics 365, HubSpot, monday.com and Workday. It is an early
 project (v0.1), not a drop-in replacement for any of them. See [What is not there yet](#what-is-not-there-yet).
 
 ## Screenshots
+
+All screenshots show the demo company. Select one to see it full size.
+
+### Sales
 
 <table>
   <tr>
@@ -16,9 +21,298 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
       <b>Sales home</b>: dashboards, open tasks and approvals.
     </td>
     <td width="50%" valign="top">
+      <a href="docs/screenshots/opportunity-board.png"><img src="docs/screenshots/opportunity-board.png"
+        alt="The opportunity Kanban board with deals in the Prospecting, Qualification, Needs Analysis and Proposal columns, each with its total"></a><br>
+      <b>Kanban board</b>: drag deals between stages. Each column shows its count and total.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/opportunity-record.png"><img src="docs/screenshots/opportunity-record.png"
+        alt="The Globex Financial — Service Rollout opportunity with its highlights, a stage path at Proposal, its details and the activity composer"></a><br>
+      <b>Record page</b>: highlights, a stage path you can click through, details and the activity composer.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/forecast.png"><img src="docs/screenshots/forecast.png"
+        alt="The sales forecast with closed won, commit, best case and open pipeline totals, a chart by close month and a breakdown table"></a><br>
+      <b>Sales forecast</b>: commit, best case and pipeline by close month or by owner.
+    </td>
+  </tr>
+</table>
+
+### Service and marketing
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/service-home.png"><img src="docs/screenshots/service-home.png"
+        alt="The Service home page with open and escalated cases, open cases by priority and new cases over the last 30 days"></a><br>
+      <b>Service home</b>: open and escalated cases, cases by priority and new cases.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/case-board.png"><img src="docs/screenshots/case-board.png"
+        alt="The case Kanban board with New, Working, Escalated and Closed columns"></a><br>
+      <b>Cases</b> on a board by status, with each case's priority and type.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/knowledge-article.png"><img src="docs/screenshots/knowledge-article.png"
+        alt="A published knowledge article on fixing API rate limit errors"></a><br>
+      <b>Knowledge base</b>: articles for support agents, which AI agents can search too.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/marketing-home.png"><img src="docs/screenshots/marketing-home.png"
+        alt="The Marketing home page with converted leads, the lead funnel, new leads by month and leads by campaign"></a><br>
+      <b>Marketing home</b>: converted leads, the lead funnel, new leads by month and leads by campaign.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/campaign-timeline.png"><img src="docs/screenshots/campaign-timeline.png"
+        alt="The campaign timeline with four campaigns as bars from December to February"></a><br>
+      <b>Timeline view</b>: campaigns from their start to their end date.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/web-form.png"><img src="docs/screenshots/web-form.png"
+        alt="A public Contact Sales form with name, email, phone, company, title and description fields"></a><br>
+      <b>Web forms</b>: public forms that create leads or cases without signing in.
+    </td>
+  </tr>
+</table>
+
+### Work and people
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/work-home.png"><img src="docs/screenshots/work-home.png"
+        alt="The Work home page with overdue work items, projects by status, work items by status and open work by assignee"></a><br>
+      <b>Work home</b>: overdue work, projects and work items by status, and open work by assignee.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/work-board.png"><img src="docs/screenshots/work-board.png"
+        alt="The work item Kanban board with Backlog, To Do, In Progress and In Review columns"></a><br>
+      <b>Work board</b>: work items from the backlog to done.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/project-timeline.png"><img src="docs/screenshots/project-timeline.png"
+        alt="The project timeline with four projects as bars from December to February"></a><br>
+      <b>Project timeline</b>: a Gantt-style view of projects.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/people-home.png"><img src="docs/screenshots/people-home.png"
+        alt="The People home page with headcount, open positions, employees by type, headcount by department, the recruiting funnel and two approval requests"></a><br>
+      <b>People home</b>: headcount, open positions, the recruiting funnel and approvals waiting for HR.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/org-chart.png"><img src="docs/screenshots/org-chart.png"
+        alt="The org chart with the CEO, department heads and their reports"></a><br>
+      <b>Org chart</b>: managers and their reports, with search and a department filter.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/candidate-pipeline.png"><img src="docs/screenshots/candidate-pipeline.png"
+        alt="The candidate Kanban board with Applied, Screening, Interview and Offer columns"></a><br>
+      <b>Recruiting</b>: candidates move from applied to offer.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/time-off-calendar.png"><img src="docs/screenshots/time-off-calendar.png"
+        alt="The time off calendar for December 2026 with vacation, sick and parental leave"></a><br>
+      <b>Calendar view</b>: the team's time off by month.
+    </td>
+  </tr>
+</table>
+
+### Operations (ERP)
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/operations-home.png"><img src="docs/screenshots/operations-home.png"
+        alt="The Operations home page with open receivables, open payables, inventory value, invoiced by month and order value by status"></a><br>
+      <b>Operations home</b>: open receivables and payables, inventory value, invoicing and orders.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/financials.png"><img src="docs/screenshots/financials.png"
+        alt="The Financials page with receivables and payables totals, an aging chart, monthly cash flow and the trial balance"></a><br>
+      <b>Financials</b>: receivables and payables with aging, cash flow and a trial balance.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/sales-order-board.png"><img src="docs/screenshots/sales-order-board.png"
+        alt="The sales order Kanban board with Draft, Confirmed, In Fulfillment and Shipped columns"></a><br>
+      <b>Sales orders</b> on a board from draft to shipped, with each column's total.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/sales-order.png"><img src="docs/screenshots/sales-order.png"
+        alt="Sales order SO-5001 with its order lines, a delivered shipment and a partially paid invoice"></a><br>
+      <b>Order to cash</b>: a delivered sales order with its lines, shipment and invoice.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/low-stock.png"><img src="docs/screenshots/low-stock.png"
+        alt="The Low Stock view of inventory items, with two items below their reorder point"></a><br>
+      <b>Inventory</b>: items at or below their reorder point.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/purchase-order-approval.png"><img src="docs/screenshots/purchase-order-approval.png"
+        alt="The finance director's approvals inbox with two purchase orders waiting for approval"></a><br>
+      <b>Purchase order approvals</b>: finance approves or rejects orders from the approvals inbox.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/purchase-order-timeline.png"><img src="docs/screenshots/purchase-order-timeline.png"
+        alt="The purchase order delivery timeline with six orders as bars"></a><br>
+      <b>Purchase orders</b> on a timeline, from the order date to the expected delivery.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/invoice.png"><img src="docs/screenshots/invoice.png"
+        alt="Invoice INV-7014, partially paid, with its total, amount paid, balance due and payment terms"></a><br>
+      <b>Invoices</b>: payments update the amount paid, the balance due and the status.
+    </td>
+  </tr>
+</table>
+
+### AI agents, automation and approvals
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/agent-chat.png"><img src="docs/screenshots/agent-chat.png"
+        alt="The Ask AI panel beside the Sales home page, where the copilot breaks down the open pipeline by stage"></a><br>
+      <b>Ask AI</b>: chat with an agent beside any page. Without an LLM provider, the offline rules engine answers.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/agents.png"><img src="docs/screenshots/agents.png"
+        alt="The AI agents page with seven agents, the copilot's suggested questions and a past conversation"></a><br>
+      <b>Agents</b>: every active agent, and your past conversations with them.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/agent-setup.png"><img src="docs/screenshots/agent-setup.png"
+        alt="Setup's AI agents page with the provider status and a card for each agent with its autonomy and number of tools"></a><br>
+      <b>Agents in Setup</b>: each agent's instructions, tools and autonomy.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/automations.png"><img src="docs/screenshots/automations.png"
+        alt="Setup's automations with their objects, triggers, conditions and actions"></a><br>
+      <b>Automations</b>: actions that run when records are created, updated or deleted.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/approval-processes.png"><img src="docs/screenshots/approval-processes.png"
+        alt="Setup's approval processes for job requisitions, purchase orders, quote discounts and time off"></a><br>
+      <b>Approval processes</b>: entry criteria, approvers and actions.
+    </td>
+  </tr>
+</table>
+
+### Reports and dashboards
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/dashboard.png"><img src="docs/screenshots/dashboard.png"
+        alt="The Sales Overview dashboard with open pipeline, won this quarter, open deals, pipeline by stage and leads by source"></a><br>
+      <b>Dashboards</b> built from reports. Every app has one on its home page.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/report.png"><img src="docs/screenshots/report.png"
+        alt="The Pipeline by stage report with a bar chart and a data table"></a><br>
+      <b>Reports</b>: filter, group and chart, counting only the records you can access.
+    </td>
+  </tr>
+</table>
+
+### Email and integrations
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/email-composer.png"><img src="docs/screenshots/email-composer.png"
+        alt="A contact's record page with an email to her being written in the activity composer"></a><br>
+      <b>Email</b> from the record page, through a connected mailbox or the organization's relay.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/integrations-setup.png"><img src="docs/screenshots/integrations-setup.png"
+        alt="Setup's integrations page with the server address, the email relay, sync settings, and the Google and Microsoft 365 redirect URIs"></a><br>
+      <b>Integrations</b>: which email, calendar and phone providers are configured, and the addresses to register with them.
+    </td>
+  </tr>
+</table>
+
+### Platform and security
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/object-fields.png"><img src="docs/screenshots/object-fields.png"
+        alt="Setup's Invoice object with its fields, including lookups, picklists, dates, a roll-up, a percent and a formula"></a><br>
+      <b>Objects and fields</b>: lookups, picklists, roll-ups and formulas, without code.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/page-layout-editor.png"><img src="docs/screenshots/page-layout-editor.png"
+        alt="The page layout editor with a layout assigned to the Marketing role, the list of fields and the record header"></a><br>
+      <b>Page layout editor</b>: drag fields into sections and give a team its own layout.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/field-permissions.png"><img src="docs/screenshots/field-permissions.png"
+        alt="The Sales Representative role's field permissions for opportunities, with Amount read only and Next Step hidden"></a><br>
+      <b>Field permissions</b>: each field is editable, read only or hidden for each role.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/sharing-rules.png"><img src="docs/screenshots/sharing-rules.png"
+        alt="Setup's sharing rules with a rule that gives sales reps edit access to energy accounts"></a><br>
+      <b>Sharing rules</b>: open more records to roles that only see their own.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/single-sign-on.png"><img src="docs/screenshots/single-sign-on.png"
+        alt="Setup's single sign-on page with an Okta OpenID Connect provider and the redirect URI to register"></a><br>
+      <b>Single sign-on</b> with OpenID Connect or SAML 2.0.
+    </td>
+    <td valign="top">
+      <a href="docs/screenshots/two-factor-setup.png"><img src="docs/screenshots/two-factor-setup.png"
+        alt="The sign-in page asking the user to set up two-factor authentication with a QR code"></a><br>
+      <b>Two-factor authentication</b>: when a role requires it, users set it up as they sign in.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/screenshots/apps-setup.png"><img src="docs/screenshots/apps-setup.png"
+        alt="Setup's apps: Sales, Service, Marketing, Work, People and Operations"></a><br>
+      <b>Apps</b>: each app has its own navigation and home dashboard.
+    </td>
+  </tr>
+</table>
+
+### Languages, collaboration, organizations and mobile
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
       <a href="docs/screenshots/japanese.png"><img src="docs/screenshots/japanese.png"
         alt="The opportunity Kanban board with the interface in Japanese"></a><br>
       <b>Six languages</b>: the opportunity board in Japanese.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/translations.png"><img src="docs/screenshots/translations.png"
+        alt="Setup Translations page with the Spanish labels of opportunity fields"></a><br>
+      <b>Translations</b>: replace the built-in translations or translate your own labels.
     </td>
   </tr>
   <tr>
@@ -28,21 +322,9 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
       <b>Real-time collaboration</b>: someone else changed the field you were editing, so you choose which value to keep.
     </td>
     <td valign="top">
-      <a href="docs/screenshots/page-layout-editor.png"><img src="docs/screenshots/page-layout-editor.png"
-        alt="The page layout editor with a layout assigned to the Marketing role, the list of fields and the record header"></a><br>
-      <b>Page layout editor</b>: drag fields into sections and give a team its own layout.
-    </td>
-  </tr>
-  <tr>
-    <td valign="top">
       <a href="docs/screenshots/sandbox-deploy.png"><img src="docs/screenshots/sandbox-deploy.png"
         alt="Deploying a sandbox: new fields, a page layout, translations and a sharing rule selected for production"></a><br>
       <b>Sandboxes</b>: choose which changes made in a sandbox to deploy to production.
-    </td>
-    <td valign="top">
-      <a href="docs/screenshots/translations.png"><img src="docs/screenshots/translations.png"
-        alt="Setup Translations page with the Spanish labels of opportunity fields"></a><br>
-      <b>Translations</b>: replace the built-in translations or translate your own labels.
     </td>
   </tr>
   <tr>
@@ -77,6 +359,7 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
     and the related lists. Buttons and menus do the same without dragging, for keyboards and touch screens.
   - Assign a layout to roles; everyone else gets the object's default layout. Record pages and edit forms follow it.
 - **List views**: table, Kanban board (drag to change stage), calendar and timeline (Gantt-style).
+  - Kanban columns show their record count and the total of the view's first currency column.
   - Saved views with filters and sorting.
   - Search, bulk edit, and CSV import and export.
 - **Security**:
@@ -89,8 +372,8 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
   - Two-factor authentication with authenticator apps and recovery codes. Roles can require it.
   - Single sign-on with OpenID Connect or SAML 2.0, optionally creating users on their first sign-in.
   - Setup, automation and agent administration permissions.
-- **Apps**: each app has its own navigation, home page and dashboard. Five are included: Sales, Service, Marketing,
-  Work and People.
+- **Apps**: each app has its own navigation, home page and dashboard. Six are included: Sales, Service, Marketing,
+  Work, People and Operations.
 
 ### Organizations, sandboxes and collaboration
 
@@ -136,6 +419,32 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
 | Marketing                | Campaigns, **public web forms** that create leads or cases (web-to-lead, web-to-case)                                                                                            |
 | Work (monday.com-style)  | Projects and work items on boards, calendars and timelines                                                                                                                       |
 | People (Workday-style)   | Departments, employees, **org chart**, time off requests with manager approval, performance reviews, job requisitions and candidates                                             |
+| Operations (ERP)         | See below                                                                                                                                                                        |
+
+The **Operations** app covers order-to-cash, procure-to-pay and accounting, built from standard objects that can be
+customized like any other:
+
+- **Order management**: sales orders with order lines, and shipments. When a shipment ships or is delivered, its
+  order's status follows. The order's owner hears when it ships, and finance is asked to invoice delivered orders.
+- **Inventory**: warehouses, inventory items with a reorder point, and stock movements (receipts, shipments and
+  adjustments). Stock on hand is the sum of the movements, and stock value is on hand times unit cost. The item's
+  owner is notified when a movement leaves stock at or below the reorder point, also when a movement's quantity, type
+  or item is changed or the movement is deleted. Each item's last movement is refreshed when movements change.
+- **Procurement**: vendors, and **purchase orders** with lines that finance approves before they are sent. Goods
+  receipts add stock and mark the order partially or fully received. Receipts cannot be edited or deleted.
+- **Finance**: customer **invoices** with lines and tax, vendor bills, and payments that mark them paid or partially
+  paid. When a payment is deleted or no longer applied to a document, that document goes back to partially paid, or
+  to sent (invoices) or approved (bills) if nothing is paid; void documents stay void. Due dates follow the payment
+  terms. The general ledger has a chart of accounts and journal entries, which only post when debits equal credits.
+  Lines of posted entries cannot be changed.
+- **Financials** page: open and overdue receivables and payables, aging, six months of cash flow and a trial
+  balance, computed from the records each person can read. A section is omitted if a required object or field is unreadable.
+- **Roles**: _Finance_ runs invoicing, payables, payments and the ledger, and approves purchase orders. _Operations_
+  runs orders, inventory and purchasing, without access to the ledger. Sales roles manage sales orders, and sales and
+  support roles can read stock and customer invoices.
+
+On an older database, Operations installation is skipped with a warning if a custom object uses an Operations API
+name or an existing role uses the ID `finance` or `operations`. Free the conflicting names and restart to retry.
 
 ### Email, calendars, phone and files
 
@@ -181,13 +490,15 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
 
 ### AI agents
 
-- **Six built-in agents**:
+- **Seven built-in agents**:
   - titoForce Copilot: a general assistant for every app.
   - Lead Qualifier: runs automatically on new leads.
   - Service Triage: runs automatically on new cases.
   - Deal Coach.
   - HR Assistant.
   - Project Manager.
+  - Operations Assistant: reports on stock, orders, invoices and bills, and drafts purchase orders, sales orders and
+    invoices. Its changes wait for a person's approval.
 - **Ask AI** in the header opens an assistant panel on any page. Choose an active agent and chat with it.
   - On a record page, _Ask AI_ and _Summarize with AI_ give the agent the record as context.
   - The panel docks beside the page on screens at least 1280px wide, and overlays it on narrower screens.
@@ -235,6 +546,8 @@ is `titoforce`.
 | `liam@titoforce.example`     | Marketing        | Campaigns and web forms                                           |
 | `hannah@titoforce.example`   | HR manager       | Employees, org chart, time off and requisition approvals          |
 | `noah@titoforce.example`     | Employee         | Self-service time off, HR assistant                               |
+| `benjamin@titoforce.example` | Finance          | Financials, invoices, vendor bills and purchase order approvals   |
+| `mateo@titoforce.example`    | Operations       | Sales orders, shipments, stock and purchase orders                |
 
 For development, `npm run dev` starts the API with auto-restart and the Vite dev server on http://localhost:5173,
 which forwards `/api` requests to the API on `TITO_PORT`. Set `TITO_WEB_PORT` to run Vite on another port. Run
@@ -409,7 +722,7 @@ apps/
     src/automation/  automation engine, actions, approval processes
     src/analytics/   reports, dashboards
     src/ai/          agent runtime, tools, providers (OpenAI-compatible, Anthropic), offline rules engine
-    src/modules/     lead conversion, forecast, org chart, web forms
+    src/modules/     lead conversion, forecast, org chart, web forms, financial statements
     src/integrations/ email (Gmail, Microsoft Graph, IMAP/SMTP), calendar sync and links, Twilio calls, files
     src/seed/        standard objects, roles, apps, agents and the demo company
     src/i18n/        built-in translations of the standard objects and apps
@@ -541,7 +854,12 @@ titoForce covers the core of each product area but none of these products in ful
   corresponding row from `lead_conversion_claims`, check the lead and any partially created records.
 - **Integrations**: Twilio is the only telephony provider, and there is no SMS. Email has no templates, open or click
   tracking, or shared team inboxes. Files are stored in the database rather than in object storage such as S3.
-- **Sales and finance**: multi-currency, territories, CPQ pricing rules, invoicing.
+- **Sales and finance**: multi-currency, territories, CPQ pricing rules.
+- **Operations (ERP)**:
+  - Invoices, bills and payments are not posted to the general ledger automatically; journal entries are entered
+    by hand.
+  - Shipments do not deduct stock; stock movements for them are entered by hand.
+  - No sales tax engine, landed costs, lot or serial numbers, manufacturing (MRP) or bank reconciliation.
 - **Marketing**: email marketing campaigns and journeys.
 - **HR**: payroll, benefits and compensation planning.
 - **Security**: single logout, SCIM user provisioning, passkeys, and sharing with individual users or groups.

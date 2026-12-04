@@ -11,6 +11,7 @@ export default {
     home: { label: 'ホーム', help: 'アプリのホームダッシュボードとアシスタント。' },
     forecast: { label: '売上予測', help: '所有者別・期間別の売上予測。' },
     orgChart: { label: '組織図', help: '従業員の階層。' },
+    finance: { label: '財務', help: '売掛金、買掛金、キャッシュフロー、試算表。' },
     reports: { label: 'レポート', help: 'レポートとダッシュボード。' },
   },
   views: {

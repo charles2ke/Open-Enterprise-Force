@@ -197,7 +197,8 @@ function coerceFormula(f: FieldDef, v: unknown): unknown {
   }
 }
 
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** Whether two field values are equal, as updates compare them to find the changed fields. */
+export const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 export interface WriteOptions {
   /** Skip events (and therefore automations), e.g. for seeding. */
@@ -779,6 +780,35 @@ export class RecordService {
     if (!row || !Number(row.active)) throw badRequest('Owner must be an active user', { field: 'owner_id' });
   }
 
+  private isStandardObject(object: string): boolean {
+    const def = this.metadata.get(object);
+    return !!def && !def.isCustom;
+  }
+
+  private isStandardJournal(): boolean {
+    return this.isStandardObject('journal_line') && this.isStandardObject('journal_entry');
+  }
+
+  private async lockJournalEntries(tx: Db, ids: Iterable<string>): Promise<void> {
+    if (tx.dialect !== 'postgres' || !this.isStandardJournal()) return;
+    for (const id of [...new Set(ids)].sort()) {
+      await tx.get("SELECT id FROM records WHERE id = ? AND object_api_name = 'journal_entry' FOR UPDATE", [id]);
+    }
+  }
+
+  private async assertMutableLine(tx: Db, ...values: RecordData[]): Promise<void> {
+    const ids = [...new Set(values.map((v) => v.journal_entry).filter((v): v is string => typeof v === 'string'))];
+    for (const id of ids) {
+      const parent = await this.getRaw(id, tx);
+      if (!parent || parent.object !== 'journal_entry') throw badRequest('Journal entry does not exist');
+      if (parent.fields.status === 'Posted') throw badRequest('Lines of a posted journal entry cannot be changed');
+    }
+  }
+
+  private assertMutableReceipt(): never {
+    throw badRequest('A goods receipt cannot be changed or deleted');
+  }
+
   /** `at` is when the change happened: for an edit, the record's new updatedAt, which assertNoEditConflict relies on. */
   private async writeHistory(tx: Db, rec: CrmRecord, event: 'created' | 'updated' | 'deleted', changes: FieldChange[] | null, principal: Principal, at: string): Promise<void> {
     await tx.run(
@@ -825,6 +855,10 @@ export class RecordService {
     if (!opts.allowDuplicates) await this.checkDuplicates(principal, def, fields, null);
 
     await this.db.transaction(async (tx) => {
+      if (object === 'journal_line' && this.isStandardJournal()) {
+        if (typeof fields.journal_entry === 'string') await this.lockJournalEntries(tx, [fields.journal_entry]);
+        await this.assertMutableLine(tx, fields);
+      }
       await tx.run(
         `INSERT INTO records (id, object_api_name, name, owner_id, data, search_text, created_at, updated_at, created_by, updated_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -872,7 +906,9 @@ export class RecordService {
     // Form edits and counter increments must both compare their complete snapshot:
     // otherwise a stale full-record write could undo either kind of update. Edits checked for conflicts do the same,
     // so nothing can change between the check and the write.
-    const guarded = object === 'web_form' || !!opts.expectedUpdatedAt;
+    const guarded = object === 'web_form' || !!opts.expectedUpdatedAt ||
+      (this.isStandardJournal() && (object === 'journal_entry' || object === 'journal_line')) ||
+      (object === 'goods_receipt' && this.isStandardObject(object));
     const snapshot = guarded ? await this.db.get<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id = ?`, [id]) : undefined;
     const current = guarded ? (snapshot ? rowToRecord(snapshot) : undefined) : await this.getRaw(id);
     if (!current || current.object !== object) throw notFound(`${def.label} not found`);
@@ -925,6 +961,18 @@ export class RecordService {
     }
 
     const written = await this.db.transaction(async (tx) => {
+      if (object === 'journal_entry' && this.isStandardJournal()) await this.lockJournalEntries(tx, [id]);
+      if (object === 'journal_line' && this.isStandardJournal()) {
+        const parents = [current.fields.journal_entry, fields.journal_entry].filter((v): v is string => typeof v === 'string');
+        await this.lockJournalEntries(tx, parents);
+      }
+      // Check the snapshot before inspecting its related records; stale reparenting must retry.
+      if (snapshot) {
+        const latest = await this.dbSnapshotMatches(tx, snapshot);
+        if (!latest) return false;
+      }
+      if (object === 'journal_line' && this.isStandardJournal()) await this.assertMutableLine(tx, current.fields, fields);
+      if (object === 'goods_receipt' && this.isStandardObject(object)) this.assertMutableReceipt();
       const comparison = snapshot
         ? ` AND object_api_name = ? AND name = ? AND owner_id ${tx.dialect === 'sqlite' ? 'IS' : 'IS NOT DISTINCT FROM'} ? AND data = ? AND updated_at = ? AND updated_by ${tx.dialect === 'sqlite' ? 'IS' : 'IS NOT DISTINCT FROM'} ?`
         : '';
@@ -952,6 +1000,13 @@ export class RecordService {
     }
     if (!opts.silent) await this.events.emit({ type: 'updated', object, record, previous: current, changed: [...changed], principal });
     return this.presentCurrent(principal, def, (await this.getRaw(id)) ?? record);
+  }
+
+  private async dbSnapshotMatches(tx: Db, snapshot: RecordRow): Promise<boolean> {
+    const row = await tx.get<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id = ?`, [snapshot.id]);
+    return !!row && row.object_api_name === snapshot.object_api_name && row.name === snapshot.name &&
+      row.owner_id === snapshot.owner_id && same(parseJson(row.data, {}), parseJson(snapshot.data, {})) &&
+      row.updated_at === snapshot.updated_at && row.updated_by === snapshot.updated_by;
   }
 
   /** Fails if someone else changed any of `edited` (field API names, or owner_id) after `since`. */
@@ -986,52 +1041,86 @@ export class RecordService {
     const access = await this.recordAccess(principal, def, id);
     if (!access.read) throw notFound(`${def.label} not found`);
     if (!access.delete) throw forbidden(`You cannot delete this ${object} record`);
-    const deleted: CrmRecord[] = [];
-
-    await this.db.transaction(async (tx) => {
-      const seen = new Set([id]);
-      const queue = [root];
-      while (queue.length) {
-        const rec = queue.shift()!;
-        deleted.push(rec);
-        if (deleted.length > 5000) throw badRequest('Too many dependent records to delete at once');
-        for (const { object: child, field } of this.metadata.referencingFields(rec.object)) {
-          if (!field.cascadeDelete) continue;
-          const rows = await tx.all<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE object_api_name = ? AND ${jsonText(tx, field.apiName, 'records.data')} = ?`, [
-            child.apiName,
-            rec.id,
-          ]);
-          for (const r of rows) {
-            if (seen.has(r.id)) continue;
-            seen.add(r.id);
-            queue.push(rowToRecord(r));
+    let deleted: CrmRecord[] = [];
+    for (;;) {
+      const result = await this.db.transaction(async (tx) => {
+        const plan = async () => {
+          const deleted: CrmRecord[] = [];
+          const seen = new Set([id]);
+          const currentRoot = await this.getRaw(id, tx);
+          if (!currentRoot || currentRoot.object !== object) throw notFound(`${def.label} not found`);
+          const queue = [currentRoot];
+          while (queue.length) {
+            const rec = queue.shift()!;
+            deleted.push(rec);
+            if (deleted.length > 5000) throw badRequest('Too many dependent records to delete at once');
+            for (const { object: child, field } of this.metadata.referencingFields(rec.object)) {
+              if (!field.cascadeDelete) continue;
+              const rows = await tx.all<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE object_api_name = ? AND ${jsonText(tx, field.apiName, 'records.data')} = ?`, [
+                child.apiName,
+                rec.id,
+              ]);
+              for (const r of rows) {
+                if (seen.has(r.id)) continue;
+                seen.add(r.id);
+                queue.push(rowToRecord(r));
+              }
+            }
           }
-        }
-      }
-      const ids = deleted.map((r) => r.id);
-      for (const part of chunk(ids, 200)) await tx.run(`DELETE FROM records WHERE id IN (${placeholders(part.length)})`, part);
-      await this.writeHistory(tx, root, 'deleted', null, principal, nowIso());
-
-      // Clear remaining lookups that pointed at deleted records.
-      const deletedObjects = [...new Set(deleted.map((r) => r.object))];
-      const referencing = new Map<string, { object: ObjectDef; field: FieldDef }>();
-      for (const o of deletedObjects) for (const r of this.metadata.referencingFields(o)) if (!r.field.cascadeDelete) referencing.set(`${r.object.apiName}.${r.field.apiName}`, r);
-      for (const { object: refObj, field } of referencing.values()) {
-        for (const part of chunk(ids, 200)) {
-          const rows = await tx.all<RecordRow>(
-            `SELECT ${COLUMNS} FROM records WHERE object_api_name = ? AND ${jsonText(tx, field.apiName, 'records.data')} IN (${placeholders(part.length)})`,
-            [refObj.apiName, ...part],
-          );
-          for (const row of rows) {
-            const rec = rowToRecord(row);
-            const { fields, name } = this.finalize(refObj, { ...rec.fields, [field.apiName]: null }, { id: rec.id, ownerId: rec.ownerId, createdAt: rec.createdAt, updatedAt: rec.updatedAt });
-            await tx.run('UPDATE records SET name = ?, data = ?, search_text = ? WHERE id = ?', [name, JSON.stringify(fields), this.searchText(refObj, name, fields), rec.id]);
-            await this.writeHistory(tx, rec, 'updated', [{ field: field.apiName, from: rec.fields[field.apiName], to: null }], principal, nowIso());
+          const ids = deleted.map((r) => r.id);
+          const deletedObjects = [...new Set(deleted.map((r) => r.object))];
+          const referencing = new Map<string, { object: ObjectDef; field: FieldDef }>();
+          for (const o of deletedObjects) for (const r of this.metadata.referencingFields(o)) if (!r.field.cascadeDelete) referencing.set(`${r.object.apiName}.${r.field.apiName}`, r);
+          const clear: { rec: CrmRecord; refObj: ObjectDef; field: FieldDef }[] = [];
+          for (const { object: refObj, field } of referencing.values()) {
+            for (const part of chunk(ids, 200)) {
+              const rows = await tx.all<RecordRow>(
+                `SELECT ${COLUMNS} FROM records WHERE object_api_name = ? AND ${jsonText(tx, field.apiName, 'records.data')} IN (${placeholders(part.length)})`,
+                [refObj.apiName, ...part],
+              );
+              for (const row of rows) {
+                const rec = rowToRecord(row);
+                if (!seen.has(rec.id)) clear.push({ rec, refObj, field });
+              }
+            }
           }
+          const parents = new Set<string>();
+          for (const rec of [...deleted, ...clear.map((c) => c.rec)]) {
+            if (this.isStandardJournal() && rec.object === 'journal_entry') parents.add(rec.id);
+            if (this.isStandardJournal() && rec.object === 'journal_line' && typeof rec.fields.journal_entry === 'string') parents.add(rec.fields.journal_entry);
+          }
+          return { deleted, ids, deletedObjects, clear, parents, currentRoot };
+        };
+        const before = await plan();
+        await this.lockJournalEntries(tx, before.parents);
+        const current = await plan();
+        if ([...current.parents].some((parent) => !before.parents.has(parent))) return undefined;
+        for (const rec of current.deleted) {
+          if (rec.object === 'journal_line' && this.isStandardJournal()) await this.assertMutableLine(tx, rec.fields);
+          if (rec.object === 'goods_receipt' && this.isStandardObject(rec.object)) this.assertMutableReceipt();
         }
+        const deletedIds = new Set(current.ids);
+        current.clear.sort((a, b) => a.rec.id.localeCompare(b.rec.id) || a.field.apiName.localeCompare(b.field.apiName));
+        for (const { rec, refObj, field } of current.clear) {
+          const row = await tx.get<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id = ?${tx.dialect === 'postgres' ? ' FOR UPDATE' : ''}`, [rec.id]);
+          const fresh = row ? rowToRecord(row) : undefined;
+          if (!fresh || typeof fresh.fields[field.apiName] !== 'string' || !deletedIds.has(fresh.fields[field.apiName] as string)) continue;
+          if (fresh.object === 'journal_line' && this.isStandardJournal()) await this.assertMutableLine(tx, fresh.fields);
+          if (fresh.object === 'goods_receipt' && this.isStandardObject(fresh.object)) this.assertMutableReceipt();
+          const { fields, name } = this.finalize(refObj, { ...fresh.fields, [field.apiName]: null }, { id: fresh.id, ownerId: fresh.ownerId, createdAt: fresh.createdAt, updatedAt: fresh.updatedAt });
+          await tx.run('UPDATE records SET name = ?, data = ?, search_text = ? WHERE id = ?', [name, JSON.stringify(fields), this.searchText(refObj, name, fields), fresh.id]);
+          await this.writeHistory(tx, fresh, 'updated', [{ field: field.apiName, from: fresh.fields[field.apiName], to: null }], principal, nowIso());
+        }
+        for (const part of chunk(current.ids, 200)) await tx.run(`DELETE FROM records WHERE id IN (${placeholders(part.length)})`, part);
+        await this.writeHistory(tx, current.currentRoot, 'deleted', null, principal, nowIso());
+        for (const o of current.deletedObjects) await this.refreshRollups(tx, o, current.deleted.filter((r) => r.object === o).map((r) => r.fields), 0, deletedIds);
+        return current.deleted;
+      });
+      if (result) {
+        deleted = result;
+        break;
       }
-      for (const o of deletedObjects) await this.refreshRollups(tx, o, deleted.filter((r) => r.object === o).map((r) => r.fields), 0, new Set(ids));
-    });
+    }
 
     if (!opts.silent) {
       for (const rec of deleted) await this.events.emit({ type: 'deleted', object: rec.object, record: rec, previous: rec, changed: [], principal });
@@ -1051,10 +1140,12 @@ export class RecordService {
         targets.get(parent.apiName)!.add(pid);
       }
     }
+    await this.lockJournalEntries(tx, targets.get('journal_entry') ?? []);
     for (const [parentObject, ids] of targets) for (const pid of ids) await this.recomputeParent(tx, parentObject, pid, depth);
   }
 
   private async recomputeParent(tx: Db, parentObject: string, parentId: string, depth: number): Promise<void> {
+    if (parentObject === 'journal_entry') await this.lockJournalEntries(tx, [parentId]);
     const def = this.metadata.get(parentObject);
     const parent = await this.getRaw(parentId, tx);
     if (!def || !parent || parent.object !== parentObject) return;
@@ -1108,8 +1199,10 @@ export class RecordService {
     let count = 0;
     for (const part of chunk(rows, 200)) {
       await this.db.transaction(async (tx) => {
+        if (object === 'journal_entry') await this.lockJournalEntries(tx, part.map((r) => r.id));
         for (const row of part) {
-          let rec = rowToRecord(row);
+          let rec = await this.getRaw(row.id, tx);
+          if (!rec || rec.object !== object) continue;
           if (hasRollups) {
             await this.recomputeParent(tx, object, rec.id, 3);
             if (!opts.force) continue;

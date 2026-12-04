@@ -31,6 +31,7 @@ const ReportBuilder = lazy(() => import('./pages/ReportBuilder.tsx'));
 const Dashboards = lazy(() => import('./pages/Dashboards.tsx'));
 const DashboardView = lazy(() => import('./pages/DashboardView.tsx'));
 const Forecast = lazy(() => import('./pages/Forecast.tsx'));
+const Finance = lazy(() => import('./pages/Finance.tsx'));
 const OrgChart = lazy(() => import('./pages/OrgChart.tsx'));
 const Agents = lazy(() => import('./pages/Agents.tsx'));
 const Approvals = lazy(() => import('./pages/Approvals.tsx'));
@@ -78,6 +79,7 @@ export const router = createBrowserRouter([
           { path: 'dashboards/:id', element: page(DashboardView) },
           { path: 'forecast', element: page(Forecast) },
           { path: 'org-chart', element: page(OrgChart) },
+          { path: 'finance', element: page(Finance) },
           { path: 'agents', element: page(Agents) },
           { path: 'agents/:agentId', element: page(Agents) },
           { path: 'approvals', element: page(Approvals) },

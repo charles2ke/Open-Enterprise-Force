@@ -9,7 +9,9 @@ import { migrate } from './db/schema.ts';
 import { IntegrationService } from './integrations/index.ts';
 import type { ImapFactory, TransportFactory } from './integrations/types.ts';
 import { FormsService } from './modules/forms.ts';
+import { FinanceService } from './modules/finance.ts';
 import { HrService } from './modules/hr.ts';
+import { OperationsSync } from './modules/operations.ts';
 import { SalesService } from './modules/sales.ts';
 import { ChallengeStore } from './platform/challenges.ts';
 import { EventBus, JobQueue } from './platform/events.ts';
@@ -27,6 +29,7 @@ import { SsoService } from './platform/sso.ts';
 import { TranslationService } from './platform/translations.ts';
 import { UserService } from './platform/users.ts';
 import { AppService, ListViewService } from './platform/views.ts';
+import { upgradePaymentAutomations } from './seed/payment-status.ts';
 import { DEFAULT_TENANT_ID } from './tenancy/locator.ts';
 
 export interface Services {
@@ -55,6 +58,7 @@ export interface Services {
   translations: TranslationService;
   sales: SalesService;
   hr: HrService;
+  finance: FinanceService;
   forms: FormsService;
   agents: AgentService;
   integrations: IntegrationService;
@@ -80,6 +84,7 @@ export interface ServiceOptions {
 export async function createServices(config: Config, opts: ServiceOptions = {}): Promise<Services> {
   const db = opts.db ?? openDatabase(config.databaseUrl, { poolSize: opts.poolSize });
   await migrate(db);
+  await upgradePaymentAutomations(db);
   const s = await buildServices(config, db, opts);
   await s.agents.recoverInterrupted();
   await s.integrations.init();
@@ -137,6 +142,9 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   translations.onChange = () => realtime.metadataChanged();
   const sales = new SalesService(db, metadata, records);
   const hr = new HrService(metadata, records);
+  const finance = new FinanceService(metadata, records);
+  // Registers itself on the event bus.
+  new OperationsSync(metadata, records, automations, events);
   const forms = new FormsService(metadata, records);
   const agents = new AgentService(db, { records, metadata, users, approvals, notifications, sales, analytics }, jobs, config.ai, opts.fetchImpl);
   executor.launchAgent = (args) => agents.launchForRecord(args);
@@ -171,6 +179,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
     translations,
     sales,
     hr,
+    finance,
     forms,
     agents,
     integrations,

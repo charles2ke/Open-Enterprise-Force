@@ -72,7 +72,7 @@ export const listView = z.object({
 
 const navItem = z.discriminatedUnion('type', [
   z.object({ type: z.literal('object'), object: apiName, label: shortText.optional(), view: z.enum(['table', 'kanban', 'calendar', 'timeline']).optional() }),
-  z.object({ type: z.literal('page'), page: z.enum(['home', 'forecast', 'org-chart', 'reports']), label: shortText, icon: z.string().max(40) }),
+  z.object({ type: z.literal('page'), page: z.enum(['home', 'forecast', 'org-chart', 'reports', 'finance']), label: shortText, icon: z.string().max(40) }),
 ]);
 export const app = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional(),

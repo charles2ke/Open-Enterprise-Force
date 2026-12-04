@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { paymentAutomation, upgradePaymentAutomations } from '../src/seed/payment-status.ts';
+import { createServices, type Services } from '../src/services.ts';
+import { createTestServices, principal } from './helpers.ts';
+
+async function exercisePayments(s: Services): Promise<void> {
+  const admin = await principal(s, 'admin');
+  const account = (await s.records.query(admin, 'account', { pageSize: 1 })).records[0]!;
+  const vendor = (await s.records.query(admin, 'vendor', { pageSize: 1 })).records[0]!;
+  const makeInvoice = async (name: string, status: 'Void' | 'Sent') => {
+    const invoice = await s.records.create(admin, 'invoice', { name, account: account.id, invoice_date: '2025-01-01', status });
+    await s.records.create(admin, 'invoice_line', { name: 'Line', invoice: invoice.id, quantity: 1, unit_price: 100 });
+    return invoice;
+  };
+  const voidInvoice = await makeInvoice('INV-VOID-TEST', 'Void');
+  const invoice = await makeInvoice('INV-OPEN-TEST', 'Sent');
+  const voidBill = await s.records.create(admin, 'vendor_bill', { name: 'BILL-VOID-TEST', vendor: vendor.id, bill_date: '2025-01-01', amount: 100, status: 'Void' });
+  const bill = await s.records.create(admin, 'vendor_bill', { name: 'BILL-OPEN-TEST', vendor: vendor.id, bill_date: '2025-01-01', amount: 100, status: 'Approved' });
+  const before = (await s.notifications.list(admin.userId!, 100)).items.filter((n) => n.title === '💰 Invoice paid: INV-VOID-TEST').length;
+  const pay = (target: 'invoice' | 'vendor_bill', id: string, amount: number) => s.records.create(admin, 'payment', {
+    name: `PAY-${id}`, direction: target === 'invoice' ? 'Incoming' : 'Outgoing', [target]: id, amount, payment_date: '2025-01-02',
+  });
+  const voidPayment = await pay('invoice', voidInvoice.id, 100);
+  await pay('vendor_bill', voidBill.id, 100);
+  await s.records.update(admin, 'payment', voidPayment.id, { amount: 50 });
+  expect((await s.records.get(admin, 'invoice', voidInvoice.id)).fields.status).toBe('Void');
+  expect((await s.records.get(admin, 'vendor_bill', voidBill.id)).fields.status).toBe('Void');
+  expect((await s.notifications.list(admin.userId!, 100)).items.filter((n) => n.title === '💰 Invoice paid: INV-VOID-TEST')).toHaveLength(before);
+
+  const payment = await pay('invoice', invoice.id, 50);
+  const billPayment = await pay('vendor_bill', bill.id, 50);
+  expect((await s.records.get(admin, 'invoice', invoice.id)).fields.status).toBe('Partially Paid');
+  expect((await s.records.get(admin, 'vendor_bill', bill.id)).fields.status).toBe('Partially Paid');
+  await s.records.update(admin, 'payment', payment.id, { amount: 100 });
+  await s.records.update(admin, 'payment', billPayment.id, { amount: 100 });
+  expect((await s.records.get(admin, 'invoice', invoice.id)).fields.status).toBe('Paid');
+  expect((await s.records.get(admin, 'vendor_bill', bill.id)).fields.status).toBe('Paid');
+}
+
+describe('payment status for void documents', () => {
+  it('preserves Void for new configurations while still applying ordinary payments', async () => {
+    const s = await createTestServices();
+    try {
+      await exercisePayments(s);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('upgrades exact legacy defaults on startup without changing customized or disabled automations', async () => {
+    const s = await createTestServices();
+    try {
+      const admin = await principal(s, 'admin');
+      const defaults = await s.automations.list('payment');
+      for (const lookup of ['invoice', 'vendor_bill'] as const) {
+        const old = paymentAutomation(lookup, true);
+        const current = defaults.find((a) => a.name === old.name)!;
+        await s.automations.update(current.id, old);
+      }
+      const disabled = await s.automations.create({ ...paymentAutomation('vendor_bill', true), active: false }, admin.userId);
+      const custom = await s.automations.create({ ...paymentAutomation('invoice', true), description: 'Customized' }, admin.userId);
+      const restarted = await createServices(s.config, { db: s.db });
+      try {
+        const updated = await restarted.automations.list('payment');
+        for (const lookup of ['invoice', 'vendor_bill'] as const) {
+          const original = defaults.find((a) => a.name === paymentAutomation(lookup).name)!;
+          expect(updated.find((a) => a.id === original.id)?.actions).toEqual(paymentAutomation(lookup).actions);
+        }
+        expect(await restarted.automations.get(custom.id)).toEqual(custom);
+        expect((await restarted.automations.get(disabled.id)).active).toBe(false);
+        expect((await restarted.automations.get(disabled.id)).actions).toEqual(paymentAutomation('vendor_bill').actions);
+        const before = await s.db.all('SELECT id, definition, updated_at FROM automations ORDER BY id');
+        await upgradePaymentAutomations(s.db);
+        expect(await s.db.all('SELECT id, definition, updated_at FROM automations ORDER BY id')).toEqual(before);
+        // The customized copy is disabled to isolate the upgraded defaults' behavior.
+        await restarted.automations.update(custom.id, { active: false });
+        await exercisePayments(restarted);
+      } finally {
+        restarted.integrations.stop();
+        await restarted.jobs.drain();
+        await restarted.realtime.close();
+      }
+    } finally {
+      await s.close();
+    }
+  });
+});

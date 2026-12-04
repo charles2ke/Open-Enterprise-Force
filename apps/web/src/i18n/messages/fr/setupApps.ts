@@ -12,6 +12,7 @@ export default {
     home: { label: 'Accueil', help: 'Le tableau de bord d’accueil et l’assistant de l’application.' },
     forecast: { label: 'Prévisions', help: 'Prévisions des ventes par propriétaire et par période.' },
     orgChart: { label: 'Organigramme', help: 'Hiérarchie des employés.' },
+    finance: { label: 'Finances', help: 'Créances, dettes, trésorerie et balance générale.' },
     reports: { label: 'Rapports', help: 'Rapports et tableaux de bord.' },
   },
   views: {

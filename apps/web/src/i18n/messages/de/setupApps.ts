@@ -11,6 +11,7 @@ export default {
     home: { label: 'Startseite', help: 'Startseiten-Dashboard und Assistent der App.' },
     forecast: { label: 'Prognose', help: 'Umsatzprognose nach Inhaber und Zeitraum.' },
     orgChart: { label: 'Organigramm', help: 'Mitarbeiterhierarchie.' },
+    finance: { label: 'Finanzen', help: 'Forderungen, Verbindlichkeiten, Cashflow und Summen- und Saldenliste.' },
     reports: { label: 'Berichte', help: 'Berichte und Dashboards.' },
   },
   views: {

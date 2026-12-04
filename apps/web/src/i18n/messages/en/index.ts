@@ -12,6 +12,7 @@ import home from './home.ts';
 import dashboards from './dashboards.ts';
 import reports from './reports.ts';
 import forecast from './forecast.ts';
+import finance from './finance.ts';
 import orgChart from './orgChart.ts';
 import approvals from './approvals.ts';
 import agents from './agents.ts';
@@ -57,6 +58,7 @@ export default {
   dashboards,
   reports,
   forecast,
+  finance,
   orgChart,
   approvals,
   agents,

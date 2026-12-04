@@ -14,15 +14,26 @@ const SERVICE = ['case', 'knowledge_article'];
 const MARKETING = ['campaign', 'web_form'];
 const WORK = ['project', 'work_item'];
 const PEOPLE = ['department', 'employee', 'time_off_request', 'performance_review', 'job_requisition', 'candidate'];
+const ORDERS = ['sales_order', 'sales_order_line', 'shipment'];
+const INVENTORY = ['warehouse', 'inventory_item', 'stock_movement'];
+const PROCUREMENT = ['vendor', 'purchase_order', 'purchase_order_line', 'goods_receipt'];
+const FINANCE = ['invoice', 'invoice_line', 'vendor_bill', 'payment', 'gl_account', 'journal_entry', 'journal_line'];
+/** Objects of the Operations (ERP) app. */
+export const OPERATIONS = [...ORDERS, ...INVENTORY, ...PROCUREMENT, ...FINANCE];
+/** Roles added with the Operations app. */
+export const OPERATIONS_ROLES = ['finance', 'operations'];
 
 function perms(base: Partial<Omit<RolePermissions, 'objects'>>, defaults: ObjectPermission, objects: Record<string, ObjectPermission>): RolePermissions {
-  const all = [...SALES, ...SERVICE, ...MARKETING, ...WORK, ...PEOPLE, 'activity'];
+  const all = [...SALES, ...SERVICE, ...MARKETING, ...WORK, ...PEOPLE, ...OPERATIONS, 'activity'];
   const out: Record<string, ObjectPermission> = { '*': defaults };
   for (const o of all) out[o] = objects[o] ?? defaults;
   return { setup: false, viewSensitive: false, manageAutomations: false, manageAgents: false, ...base, objects: out };
 }
 
 const each = (names: string[], p: ObjectPermission) => Object.fromEntries(names.map((n) => [n, p]));
+const AGENT_WRITE: ObjectPermission = { read: 'all', create: true, edit: 'all', delete: 'none' };
+/** Sales teams track orders and see stock and customer invoices; purchasing and the ledger stay with operations and finance. */
+const SALES_OPERATIONS = { ...each(OPERATIONS, NONE), ...each(INVENTORY, READ), invoice: READ, invoice_line: READ };
 
 /** Directory-style HR access for everyone: see colleagues and departments, request your own time off. */
 const SELF_SERVICE = {
@@ -56,6 +67,9 @@ export function standardRoles(): RoleDef[] {
         performance_review: TEAM,
         // Hiring managers open requisitions and submit them for HR approval.
         job_requisition: TEAM,
+        ...SALES_OPERATIONS,
+        ...each(ORDERS, FULL),
+        payment: READ,
         activity: SHARED,
       }),
     },
@@ -70,6 +84,8 @@ export function standardRoles(): RoleDef[] {
         web_form: NONE,
         ...each(WORK, TEAM),
         ...SELF_SERVICE,
+        ...SALES_OPERATIONS,
+        ...each(ORDERS, TEAM),
         activity: TEAM,
       }),
     },
@@ -85,6 +101,8 @@ export function standardRoles(): RoleDef[] {
         web_form: NONE,
         ...each(WORK, TEAM),
         ...SELF_SERVICE,
+        ...SALES_OPERATIONS,
+        ...each(ORDERS, READ),
         activity: TEAM,
       }),
     },
@@ -99,6 +117,7 @@ export function standardRoles(): RoleDef[] {
         ...each(WORK, TEAM),
         ...SELF_SERVICE,
         job_requisition: TEAM,
+        ...each(OPERATIONS, NONE),
         activity: TEAM,
       }),
     },
@@ -110,6 +129,7 @@ export function standardRoles(): RoleDef[] {
         ...each(PEOPLE, FULL),
         ...each(WORK, TEAM),
         web_form: NONE,
+        ...each(OPERATIONS, NONE),
         activity: TEAM,
       }),
     },
@@ -130,14 +150,50 @@ export function standardRoles(): RoleDef[] {
       name: 'AI Agent',
       description: 'Used by agents launched from automations. Cannot sign in, delete data or see sensitive fields.',
       permissions: perms({}, READ, {
-        ...each([...SALES, ...SERVICE, ...MARKETING, ...WORK], { read: 'all', create: true, edit: 'all', delete: 'none' }),
+        ...each([...SALES, ...SERVICE, ...MARKETING, ...WORK, ...ORDERS, ...INVENTORY, ...PROCUREMENT], AGENT_WRITE),
+        // Agents can read the books but never create invoices, payments or journal entries on their own.
+        ...each(FINANCE, READ),
         employee: READ,
         department: READ,
         time_off_request: NONE,
         performance_review: NONE,
         job_requisition: READ,
         candidate: NONE,
-        activity: { read: 'all', create: true, edit: 'all', delete: 'none' },
+        activity: AGENT_WRITE,
+      }),
+    },
+    {
+      id: 'finance',
+      name: 'Finance',
+      description: 'Runs invoicing, payables, payments and the general ledger; approves purchase orders.',
+      permissions: perms({}, READ, {
+        ...each(FINANCE, FULL),
+        ...each(PROCUREMENT, FULL),
+        ...each(ORDERS, READ),
+        ...each(INVENTORY, READ),
+        ...each(MARKETING, NONE),
+        ...each(WORK, TEAM),
+        ...SELF_SERVICE,
+        activity: TEAM,
+      }),
+    },
+    {
+      id: 'operations',
+      name: 'Operations',
+      description: 'Runs purchasing, warehouses, inventory and order fulfillment.',
+      permissions: perms({}, READ, {
+        ...each(ORDERS, FULL),
+        ...each(INVENTORY, FULL),
+        ...each(PROCUREMENT, SHARED),
+        ...each(FINANCE, NONE),
+        invoice: READ,
+        invoice_line: READ,
+        vendor_bill: READ,
+        product: TEAM,
+        ...each(MARKETING, NONE),
+        ...each(WORK, TEAM),
+        ...SELF_SERVICE,
+        activity: TEAM,
       }),
     },
   ];

@@ -29,6 +29,30 @@ export function totp(secret: string, at = Date.now()): string {
   return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 
+export type ApiRecord = { id: string; fields: Record<string, unknown> };
+
+/** The records of `object` whose `field` equals `value`, read through the API as the signed-in user. */
+export async function findRecords(request: APIRequestContext, object: string, field: string, value: string): Promise<ApiRecord[]> {
+  const res = await request.post(`/api/records/${object}/query`, { data: { filters: { match: 'all', rules: [{ field, op: 'eq', value }] }, pageSize: 200 } });
+  expect(res.ok(), `query ${object}`).toBe(true);
+  return ((await res.json()) as { records: ApiRecord[] }).records;
+}
+
+/** Opens `path` in an app: the sidebar shows the app that was opened last. */
+export async function openInApp(page: Page, app: string, path: string): Promise<void> {
+  await page.goto(`/app/${app}`);
+  await expect(page.getByRole('navigation', { name: 'Quick links' })).toBeVisible();
+  await page.goto(path);
+}
+
+/** Switches the object list to one of its saved list views. */
+export async function pickView(page: Page, name: string): Promise<void> {
+  await page.getByRole('button', { name: 'Select list view' }).click();
+  await page.getByRole('menu', { name: 'List views' }).getByRole('menuitemradio', { name }).click();
+  // Otherwise the pointer rests on the list where the menu was, and hovers its first row or card.
+  await page.mouse.move(0, 0);
+}
+
 /** Waits until no loading indicators are visible. */
 export async function settled(page: Page): Promise<void> {
   await expect(page.getByText('Loading…')).toHaveCount(0);

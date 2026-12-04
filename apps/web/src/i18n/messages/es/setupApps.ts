@@ -12,6 +12,7 @@ export default {
     home: { label: 'Inicio', help: 'Panel de inicio y asistente de la aplicación.' },
     forecast: { label: 'Previsión', help: 'Previsión de ventas por propietario y periodo.' },
     orgChart: { label: 'Organigrama', help: 'Jerarquía de empleados.' },
+    finance: { label: 'Finanzas', help: 'Cuentas por cobrar, cuentas por pagar, flujo de caja y balance de comprobación.' },
     reports: { label: 'Informes', help: 'Informes y paneles.' },
   },
   views: {

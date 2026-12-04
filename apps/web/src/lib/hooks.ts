@@ -113,7 +113,7 @@ export function useAiStatus() {
 
 /** Refreshes everything derived from record data after a write (lists, record pages, reports, approvals, …). */
 export function invalidateRecordData(qc: QueryClient): Promise<void> {
-  const keys = ['records', 'record', 'related', 'timeline', 'dashboard', 'report', 'forecast', 'org-chart', 'approvals', 'agent-actions', 'agent-runs', 'notifications', 'kanban', 'calendar', 'timeline-view', 'home-tasks'];
+  const keys = ['records', 'record', 'related', 'timeline', 'dashboard', 'report', 'forecast', 'org-chart', 'finance', 'approvals', 'agent-actions', 'agent-runs', 'notifications', 'kanban', 'calendar', 'timeline-view', 'home-tasks'];
   return Promise.all(keys.map((k) => qc.invalidateQueries({ queryKey: [k] }))).then(() => undefined);
 }
 
