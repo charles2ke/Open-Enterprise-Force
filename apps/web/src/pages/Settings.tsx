@@ -448,7 +448,13 @@ function AiCard() {
           <div className="flex items-center gap-2">
             <Badge color={ai.data.configured ? 'green' : 'yellow'}>{ai.data.configured ? t('settings.ai.connected') : t('settings.ai.offline')}</Badge>
             <span className="text-sm font-medium text-slate-800">
-              {ai.data.provider === 'openai' ? t('settings.ai.openai') : ai.data.provider === 'anthropic' ? 'Anthropic' : t('settings.ai.rulesEngine')}
+              {ai.data.provider === 'openai'
+                ? t('settings.ai.openai')
+                : ai.data.provider === 'anthropic'
+                  ? 'Anthropic'
+                  : ai.data.provider === 'ergo'
+                    ? 'Amazon Ergo'
+                    : t('settings.ai.rulesEngine')}
             </span>
             {ai.data.model && <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{ai.data.model}</code>}
           </div>

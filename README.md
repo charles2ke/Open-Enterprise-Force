@@ -514,8 +514,8 @@ name or an existing role uses the ID `finance` or `operations`. Free the conflic
   - In chat, an agent acts with the permissions of the user it is helping.
   - When an automation runs an agent, it acts as the dedicated "titoForce AI" user and its role.
   - Every run records its steps and tool calls, and every change appears on the record timeline.
-- **Providers**: any OpenAI-compatible API (OpenAI, Azure OpenAI, Ollama, vLLM and others) or Anthropic. See
-  [AI providers](#ai-providers) for setup.
+- **Providers**: any OpenAI-compatible API (OpenAI, Azure OpenAI, Ollama, vLLM and others), Anthropic, or AWS Ergo
+  (Amazon Ergo 1.0 on Amazon Bedrock). See [AI providers](#ai-providers) for setup.
   - Until a provider is configured, agents use a built-in offline rules engine. It handles common requests such as
     "show open deals over 50k closing this quarter", "total pipeline by stage", "summarize Acme Corporation",
     "qualify all new leads" and "log a call with Acme about renewal". It is useful for demos and tests, but it is not
@@ -579,7 +579,8 @@ take precedence. [`.env.example`](.env.example) documents every server option. T
 | `TITO_CORS_ORIGINS`                       | none                                                       | Origins that may call the API, such as the [mobile apps](#mobile-apps)                 |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL`       | none, `https://api.openai.com/v1`                          | OpenAI or any OpenAI-compatible endpoint                                               |
 | `ANTHROPIC_API_KEY`                       | none                                                       | Anthropic                                                                              |
-| `TITO_AI_PROVIDER`, `TITO_AI_MODEL`       | auto-detected, see [AI providers](#ai-providers)           | Choose `openai`, `anthropic` or `offline`, and the model                               |
+| `AWS_BEARER_TOKEN_BEDROCK`, `AWS_REGION`  | none, `us-west-2`                                          | AWS Ergo on Amazon Bedrock, with `TITO_AI_PROVIDER=ergo`                               |
+| `TITO_AI_PROVIDER`, `TITO_AI_MODEL`       | auto-detected, see [AI providers](#ai-providers)           | Choose `openai`, `anthropic`, `ergo` or `offline`, and the model                       |
 
 To store the SQLite database elsewhere, use an absolute path. Relative paths resolve from the server's working
 directory, which is `apps/server` under the npm scripts.
@@ -615,17 +616,44 @@ sync while the organization is in use: from its first request until nobody has u
 ### AI providers
 
 Setting `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` switches agents from the offline engine to that provider. If both are
-set, OpenAI is used unless `TITO_AI_PROVIDER=anthropic`. `TITO_AI_PROVIDER=offline` keeps agents offline even when a
+set, OpenAI is used unless `TITO_AI_PROVIDER=anthropic`. AWS Ergo is used only with `TITO_AI_PROVIDER=ergo`, because
+other Amazon Bedrock tools read the same key variable. `TITO_AI_PROVIDER=offline` keeps agents offline even when a
 key is set. Agents rely on tool calling, so choose a model that supports it.
 
 - **OpenAI**: set `OPENAI_API_KEY`. The model defaults to `gpt-4.1-mini`.
 - **Anthropic**: set `ANTHROPIC_API_KEY`. The model defaults to `claude-sonnet-4-5`.
+- **AWS Ergo** (Amazon Ergo 1.0 on Amazon Bedrock): set `TITO_AI_PROVIDER=ergo`, `AWS_BEARER_TOKEN_BEDROCK` to an
+  Amazon Bedrock API key, and `AWS_REGION` (`AWS_DEFAULT_REGION` also works; the default is `us-west-2`). Requests go
+  to Bedrock's OpenAI-compatible API at `https://bedrock-runtime.<region>.amazonaws.com/openai/v1/chat/completions`.
+  - **API key**: titoForce reads it at startup. Short-term keys expire within 12 hours, so either restart titoForce
+    with a new one before then, or use a long-term key from the Bedrock console (some accounts deactivate those
+    automatically, which shows up as authentication errors in agent runs). The key's AWS identity needs
+    `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the Amazon Ergo 1.0 inference profiles and
+    foundation model. Other AWS credentials, such as IAM roles, are not used.
+  - **Model**: `global.amazon.ergo-1.0` by default, which AWS may run in any commercial Region. To keep requests in
+    US Regions, set `TITO_AI_MODEL=us.amazon.ergo-1.0`. The base model ID, `amazon.ergo-1.0`, can't be called.
+  - **Output limit**: the model always reasons, and reasoning counts toward the output limit. titoForce allows 16,384
+    output tokens per call. Bedrock reserves a request's whole limit against the account's quota, so a higher
+    `TITO_AI_MAX_TOKENS` lets fewer requests run at once, and below about 8,192 the model can run out before it
+    answers.
+  - **Reasoning effort**: `TITO_AI_REASONING_EFFORT` can be `low`, `medium` (the model's default), `high`, `xhigh` or
+    `max`.
+  - **Private network**: set `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` to a Bedrock VPC endpoint, such as
+    `https://vpce-<id>.bedrock-runtime.<region>.vpce.amazonaws.com`.
 - **Other OpenAI-compatible APIs**, such as vLLM or Azure OpenAI's v1 API
   (`https://<resource>.openai.azure.com/openai/v1`): also set `OPENAI_BASE_URL` and `TITO_AI_MODEL` (on Azure, the
   deployment name). Requests go to `{OPENAI_BASE_URL}/chat/completions`, with the key sent as a bearer token.
 - **Local servers without a key**, such as Ollama: set `TITO_AI_PROVIDER=openai`,
   `OPENAI_BASE_URL=http://localhost:11434/v1` and a `TITO_AI_MODEL` the server provides. Without
   `TITO_AI_PROVIDER`, agents stay offline.
+
+Two settings apply to every provider that supports them:
+
+- `TITO_AI_MAX_TOKENS` limits the output of each model call, reasoning included. Unset, OpenAI-compatible APIs use their
+  own default, Anthropic gets 2,048 and AWS Ergo 16,384. If the limit cuts a response off before it answers or while
+  it calls a tool, the run fails with an error that says so, and no tool is called.
+- `TITO_AI_REASONING_EFFORT` is sent as `reasoning_effort` to OpenAI-compatible APIs, including AWS Ergo. Leave it
+  unset for models that don't reason, since they reject it.
 
 ### Email, calendars and phone
 
@@ -721,7 +749,7 @@ apps/
                      CSV import, notifications, real-time updates
     src/automation/  automation engine, actions, approval processes
     src/analytics/   reports, dashboards
-    src/ai/          agent runtime, tools, providers (OpenAI-compatible, Anthropic), offline rules engine
+    src/ai/          agent runtime, tools, providers (OpenAI-compatible, Anthropic, AWS Ergo), offline rules engine
     src/modules/     lead conversion, forecast, org chart, web forms, financial statements
     src/integrations/ email (Gmail, Microsoft Graph, IMAP/SMTP), calendar sync and links, Twilio calls, files
     src/seed/        standard objects, roles, apps, agents and the demo company
@@ -833,7 +861,8 @@ npm run e2e         # builds the web app, then runs Playwright against a fresh d
 - **Webhook actions can call any HTTP(S) URL**, including internal addresses. Only give the _Manage automations_
   permission to people you trust.
 - **When an LLM provider is configured**, prompts that include CRM data are sent to that provider. Use the offline
-  engine, or a self-hosted OpenAI-compatible model, if data must stay on your network.
+  engine, or a self-hosted OpenAI-compatible model, if data must stay on your network. With AWS Ergo, the default
+  model may run in any commercial AWS Region: see [AI providers](#ai-providers) to keep requests in the US.
 - **Connected accounts**: OAuth tokens, mailbox passwords and subscribed calendar addresses are encrypted with
   AES-256-GCM, using a key derived from `TITO_SECRET_KEY`. The generated key used without it outside production sits
   in the same database, so it does not protect a copied database.

@@ -1,4 +1,4 @@
-import { type LlmProvider, type LlmRequest, type LlmResponse, type ProviderOptions, parseArgs, postJson } from './types.ts';
+import { type LlmProvider, type LlmRequest, type LlmResponse, type ProviderOptions, outputLimitError, parseArgs, postJson } from './types.ts';
 
 interface OpenAiToolCall {
   id: string;
@@ -8,8 +8,10 @@ interface OpenAiToolCall {
 
 /** OpenAI Chat Completions API (also works with OpenAI-compatible servers such as Azure OpenAI proxies, Ollama, vLLM). */
 export class OpenAiProvider implements LlmProvider {
-  readonly name = 'openai' as const;
+  readonly name: 'openai' | 'ergo' = 'openai';
   readonly model: string;
+  /** Names the API in error messages. */
+  protected readonly label: string = 'OpenAI';
   private opts: ProviderOptions;
 
   constructor(opts: ProviderOptions) {
@@ -36,17 +38,20 @@ export class OpenAiProvider implements LlmProvider {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
       body.tool_choice = 'auto';
     }
+    // max_completion_tokens covers reasoning and answer together; reasoning models reject the older max_tokens.
+    if (this.opts.maxTokens) body.max_completion_tokens = this.opts.maxTokens;
+    if (this.opts.reasoningEffort) body.reasoning_effort = this.opts.reasoningEffort;
     const headers: Record<string, string> = this.opts.apiKey ? { authorization: `Bearer ${this.opts.apiKey}` } : {};
-    const data = (await postJson(this.opts, `${this.opts.baseUrl}/chat/completions`, headers, body, 'OpenAI')) as {
-      choices?: { message?: { content?: string | null; tool_calls?: OpenAiToolCall[] } }[];
+    const data = (await postJson(this.opts, `${this.opts.baseUrl}/chat/completions`, headers, body, this.label)) as {
+      choices?: { finish_reason?: string | null; message?: { content?: string | null; tool_calls?: OpenAiToolCall[] } }[];
     };
-    const msg = data.choices?.[0]?.message;
-    if (!msg) throw new Error('OpenAI API returned no message');
-    return {
-      text: msg.content ?? null,
-      toolCalls: (msg.tool_calls ?? [])
-        .filter((tc) => tc.function?.name)
-        .map((tc) => ({ id: tc.id, name: tc.function!.name, args: parseArgs(tc.function!.arguments) })),
-    };
+    const choice = data.choices?.[0];
+    const msg = choice?.message;
+    if (!msg) throw new Error(`${this.label} API returned no message`);
+    const toolCalls = (msg.tool_calls ?? [])
+      .filter((tc) => tc.function?.name)
+      .map((tc) => ({ id: tc.id, name: tc.function!.name, args: parseArgs(tc.function!.arguments) }));
+    if (choice?.finish_reason === 'length' && (!msg.content?.trim() || toolCalls.length)) throw outputLimitError(this.opts.maxTokens);
+    return { text: msg.content ?? null, toolCalls };
   }
 }

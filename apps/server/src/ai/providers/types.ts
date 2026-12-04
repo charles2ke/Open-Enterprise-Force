@@ -27,7 +27,7 @@ export interface LlmResponse {
 }
 
 export interface LlmProvider {
-  readonly name: 'openai' | 'anthropic';
+  readonly name: 'openai' | 'anthropic' | 'ergo';
   readonly model: string;
   complete(req: LlmRequest): Promise<LlmResponse>;
 }
@@ -36,8 +36,20 @@ export interface ProviderOptions {
   apiKey: string | null;
   baseUrl: string;
   model: string;
+  /** Output token limit of each call, reasoning included; unset leaves the provider's default. */
+  maxTokens?: number | null;
+  /** Reasoning effort for reasoning models on OpenAI-compatible APIs; unset leaves the model's default. */
+  reasoningEffort?: string | null;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+}
+
+/**
+ * For a response cut off by the output token limit before it had an answer, or with tool calls whose arguments may
+ * be incomplete and must not run.
+ */
+export function outputLimitError(maxTokens: number | null | undefined): Error {
+  return new Error(`The model reached its output token limit${maxTokens ? ` (${maxTokens} tokens)` : ''} before it finished; raise TITO_AI_MAX_TOKENS`);
 }
 
 export function parseArgs(raw: unknown): Record<string, unknown> {
@@ -63,8 +75,9 @@ export async function postJson(opts: ProviderOptions, url: string, headers: Reco
   if (!res.ok) {
     let detail = text.slice(0, 300);
     try {
-      const j = JSON.parse(text) as { error?: { message?: string } | string };
-      detail = typeof j.error === 'string' ? j.error : (j.error?.message ?? detail);
+      // OpenAI-style APIs nest the message under "error"; AWS services such as Amazon Bedrock put it at the top level.
+      const j = JSON.parse(text) as { error?: { message?: string } | string; message?: unknown };
+      detail = typeof j.error === 'string' ? j.error : (j.error?.message ?? (typeof j.message === 'string' ? j.message : detail));
     } catch {
       // keep raw text
     }

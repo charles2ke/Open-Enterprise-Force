@@ -1,4 +1,6 @@
-import { type LlmProvider, type LlmRequest, type LlmResponse, type ProviderOptions, parseArgs, postJson } from './types.ts';
+import { type LlmProvider, type LlmRequest, type LlmResponse, type ProviderOptions, outputLimitError, parseArgs, postJson } from './types.ts';
+
+const DEFAULT_MAX_TOKENS = 2048;
 
 type Block =
   | { type: 'text'; text: string }
@@ -39,7 +41,7 @@ export class AnthropicProvider implements LlmProvider {
         push('assistant', blocks);
       } else push('user', [{ type: 'tool_result', tool_use_id: m.toolCallId, content: m.content }]);
     }
-    const body: Record<string, unknown> = { model: this.model, max_tokens: 2048, system: req.system, messages };
+    const body: Record<string, unknown> = { model: this.model, max_tokens: this.opts.maxTokens ?? DEFAULT_MAX_TOKENS, system: req.system, messages };
     if (req.tools.length) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     const data = (await postJson(
       this.opts,
@@ -47,15 +49,14 @@ export class AnthropicProvider implements LlmProvider {
       { 'x-api-key': this.opts.apiKey ?? '', 'anthropic-version': '2023-06-01' },
       body,
       'Anthropic',
-    )) as { content?: { type: string; text?: string; id?: string; name?: string; input?: unknown }[] };
+    )) as { stop_reason?: string | null; content?: { type: string; text?: string; id?: string; name?: string; input?: unknown }[] };
     if (!Array.isArray(data.content)) throw new Error('Anthropic API returned no content');
     const text = data.content
       .filter((b) => b.type === 'text' && b.text)
       .map((b) => b.text)
       .join('\n');
-    return {
-      text: text || null,
-      toolCalls: data.content.filter((b) => b.type === 'tool_use' && b.id && b.name).map((b) => ({ id: b.id!, name: b.name!, args: parseArgs(b.input) })),
-    };
+    const toolCalls = data.content.filter((b) => b.type === 'tool_use' && b.id && b.name).map((b) => ({ id: b.id!, name: b.name!, args: parseArgs(b.input) }));
+    if (data.stop_reason === 'max_tokens' && (!text.trim() || toolCalls.length)) throw outputLimitError(this.opts.maxTokens ?? DEFAULT_MAX_TOKENS);
+    return { text: text || null, toolCalls };
   }
 }

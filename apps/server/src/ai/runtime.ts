@@ -19,6 +19,7 @@ import type { MetadataService } from '../platform/metadata.ts';
 import { assertManageAgents, objectPermission, type Principal, systemPrincipal, visibleDef } from '../platform/principal.ts';
 import { AppError, badRequest, forbidden, newId, notFound, nowIso, truncate } from '../util.ts';
 import { AnthropicProvider } from './providers/anthropic.ts';
+import { ErgoProvider } from './providers/ergo.ts';
 import { OpenAiProvider } from './providers/openai.ts';
 import type { LlmMessage, LlmProvider } from './providers/types.ts';
 import { type BrainMetadata, plan, type ToolOutcome } from './rules-brain.ts';
@@ -80,9 +81,10 @@ interface ActionRow {
 }
 
 export function createProvider(config: AiConfig, fetchImpl?: typeof fetch): LlmProvider | null {
-  const opts = { apiKey: config.apiKey, baseUrl: config.baseUrl, fetchImpl };
+  const opts = { apiKey: config.apiKey, baseUrl: config.baseUrl, maxTokens: config.maxTokens, reasoningEffort: config.reasoningEffort, fetchImpl };
   if (config.provider === 'openai') return new OpenAiProvider({ ...opts, model: config.model ?? 'gpt-4.1-mini' });
   if (config.provider === 'anthropic') return new AnthropicProvider({ ...opts, model: config.model ?? 'claude-sonnet-4-5' });
+  if (config.provider === 'ergo') return new ErgoProvider({ ...opts, model: config.model ?? 'global.amazon.ergo-1.0' });
   return null;
 }
 
@@ -128,7 +130,7 @@ export class AgentService {
         provider: 'offline',
         model: null,
         configured: false,
-        note: 'No LLM provider is configured, so agents run on the built-in rules engine. It understands a fixed set of CRM commands (find, count, summarize, qualify, triage, create, update, log). Set OPENAI_API_KEY or ANTHROPIC_API_KEY to use an LLM.',
+        note: 'No LLM provider is configured, so agents run on the built-in rules engine. It understands a fixed set of CRM commands (find, count, summarize, qualify, triage, create, update, log). Set OPENAI_API_KEY or ANTHROPIC_API_KEY, or TITO_AI_PROVIDER=ergo with AWS_BEARER_TOKEN_BEDROCK, to use an LLM.',
       };
     }
     return { provider: this.provider.name, model: this.provider.model, configured: true, note: `Agents call ${this.provider.name} (${this.provider.model}) with tool calling.` };

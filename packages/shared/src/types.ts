@@ -562,7 +562,7 @@ export interface AgentAction {
 }
 
 export interface AiStatus {
-  provider: 'openai' | 'anthropic' | 'offline';
+  provider: 'openai' | 'anthropic' | 'ergo' | 'offline';
   model: string | null;
   /** True when an LLM provider is configured; false means the offline rules engine is used. */
   configured: boolean;

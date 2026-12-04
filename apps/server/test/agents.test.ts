@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as rulesBrain from '../src/ai/rules-brain.ts';
+import { createProvider } from '../src/ai/runtime.ts';
 import { TOOLS } from '../src/ai/tools.ts';
+import { resolveAiConfig } from '../src/config.ts';
 import type { Principal } from '../src/platform/principal.ts';
 import type { Services } from '../src/services.ts';
 import { createTestServices, principal } from './helpers.ts';
@@ -257,6 +259,9 @@ describe('LLM provider (mocked OpenAI-compatible API)', () => {
     const [first, second] = requests;
     expect(first!.url).toBe('https://api.openai.com/v1/chat/completions');
     expect(first!.headers.get('authorization')).toBe('Bearer sk-test');
+    // Output limit and reasoning effort are left to the API unless TITO_AI_MAX_TOKENS / TITO_AI_REASONING_EFFORT are set.
+    expect(first!.body).not.toHaveProperty('max_completion_tokens');
+    expect(first!.body).not.toHaveProperty('reasoning_effort');
     expect(first!.body.messages[0]!.content).toContain('queued for a human to approve');
     expect(first!.body.messages[0]!.content).toContain(opp.id);
     const offered = first!.body.tools!.map((t) => t.function.name);
@@ -323,5 +328,106 @@ describe('LLM provider (mocked OpenAI-compatible API)', () => {
     const run = await chat(maria, 'agt_copilot', 'Hello');
     expect(run.status).toBe('failed');
     expect(run.error).toBe('OpenAI API error 429: Rate limit reached');
+  });
+});
+
+describe('AWS Ergo provider (mocked Amazon Bedrock API)', () => {
+  const ergo = { TITO_AI_PROVIDER: 'ergo', AWS_BEARER_TOKEN_BEDROCK: 'bedrock-key' };
+  const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  const reply = (message: Record<string, unknown>, finishReason = 'stop') => json({ choices: [{ message, finish_reason: finishReason }] });
+  const listObjects = (args = '{}') => ({ id: 'call_1', type: 'function', function: { name: 'list_objects', arguments: args } });
+  let script: Response[] = [];
+  let requests: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    requests.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+    return script.shift() ?? reply({ content: 'Done.' });
+  };
+
+  let s: Services;
+  let maria: Principal;
+  beforeAll(async () => {
+    s = await createTestServices({ fetchImpl: fakeFetch, env: { ...ergo, AWS_REGION: 'eu-central-1', TITO_AI_REASONING_EFFORT: 'low' } });
+    maria = await principal(s, 'maria');
+  });
+  afterAll(() => s?.close());
+  beforeEach(() => {
+    script = [];
+    requests = [];
+  });
+
+  async function chat(message: string) {
+    const { runId } = await s.agents.startChat(maria, { agentId: 'agt_copilot', message });
+    await s.jobs.drain();
+    return s.agents.getRun(maria, runId);
+  }
+
+  it.each([
+    [{}, 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1'],
+    [{ AWS_DEFAULT_REGION: 'us-east-1' }, 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1'],
+    [{ AWS_REGION: 'eu-central-1', AWS_DEFAULT_REGION: 'us-east-1' }, 'https://bedrock-runtime.eu-central-1.amazonaws.com/openai/v1'],
+    [{ AWS_REGION: 'eu-central-1', AWS_ENDPOINT_URL_BEDROCK_RUNTIME: 'https://vpce-0abc.bedrock-runtime.eu-central-1.vpce.amazonaws.com/' }, 'https://vpce-0abc.bedrock-runtime.eu-central-1.vpce.amazonaws.com/openai/v1'],
+  ])('calls Bedrock in the configured AWS Region or endpoint: %o', (env, baseUrl) => {
+    expect(resolveAiConfig({ ...ergo, ...env })).toEqual({ provider: 'ergo', apiKey: 'bedrock-key', baseUrl, model: 'global.amazon.ergo-1.0', maxTokens: 16384, reasoningEffort: null });
+  });
+
+  it('is chosen only by TITO_AI_PROVIDER=ergo with a Bedrock API key', () => {
+    expect(resolveAiConfig({ TITO_AI_PROVIDER: 'ergo' }).provider).toBe('offline');
+    // Other Bedrock tools read the same key variable, so it alone never selects Ergo.
+    expect(resolveAiConfig({ AWS_BEARER_TOKEN_BEDROCK: 'bedrock-key' }).provider).toBe('offline');
+    expect(resolveAiConfig({ AWS_BEARER_TOKEN_BEDROCK: 'bedrock-key', OPENAI_API_KEY: 'sk-test' }).provider).toBe('openai');
+    expect(resolveAiConfig({ ...ergo, TITO_AI_MODEL: 'us.amazon.ergo-1.0', TITO_AI_MAX_TOKENS: '32000', TITO_AI_REASONING_EFFORT: ' High ' })).toMatchObject({
+      model: 'us.amazon.ergo-1.0',
+      maxTokens: 32000,
+      reasoningEffort: 'high',
+    });
+    expect(resolveAiConfig({ ...ergo, TITO_AI_MAX_TOKENS: '1.5' }).maxTokens).toBe(16384);
+  });
+
+  it.each([{ AWS_REGION: 'us-west-2.attacker.example' }, { AWS_REGION: 'attacker.example/x?' }, { AWS_ENDPOINT_URL_BEDROCK_RUNTIME: 'not a url' }, { AWS_ENDPOINT_URL_BEDROCK_RUNTIME: 'file:///etc/passwd' }])(
+    'refuses to start with an invalid AWS Region or Bedrock endpoint: %o',
+    (env) => {
+      expect(() => resolveAiConfig({ ...ergo, ...env })).toThrow(/AWS_REGION|AWS_ENDPOINT_URL_BEDROCK_RUNTIME/);
+    },
+  );
+
+  it('runs agents on Amazon Ergo through the OpenAI-compatible Bedrock API', async () => {
+    script = [reply({ content: null, tool_calls: [listObjects()] }, 'tool_calls'), reply({ content: 'Here are the objects.' })];
+    const run = await chat('Which objects are there?');
+    expect(run).toMatchObject({ status: 'completed', output: 'Here are the objects.', provider: 'ergo', model: 'global.amazon.ergo-1.0' });
+    expect(run.steps.find((step) => step.tool === 'list_objects')).toMatchObject({ status: 'ok' });
+    expect(s.agents.status()).toMatchObject({ provider: 'ergo', model: 'global.amazon.ergo-1.0', configured: true });
+    expect(requests).toHaveLength(2);
+    for (const req of requests) {
+      expect(req.url).toBe('https://bedrock-runtime.eu-central-1.amazonaws.com/openai/v1/chat/completions');
+      expect(req.headers.get('authorization')).toBe('Bearer bedrock-key');
+      expect(req.body).toMatchObject({ model: 'global.amazon.ergo-1.0', max_completion_tokens: 16384, reasoning_effort: 'low' });
+    }
+  });
+
+  it.each([
+    ['no answer', { content: '' }],
+    ['tool calls that may be incomplete', { content: null, tool_calls: [listObjects('{"ob')] }],
+  ])('fails the run when the output token limit cuts off %s', async (_case, message) => {
+    script = [reply(message, 'length')];
+    const run = await chat('Which objects are there?');
+    expect(run).toMatchObject({ status: 'failed', error: 'The model reached its output token limit (16384 tokens) before it finished; raise TITO_AI_MAX_TOKENS' });
+    expect(run.steps.some((step) => step.type === 'tool_call')).toBe(false);
+  });
+
+  it('reports errors in the AWS error format', async () => {
+    script = [json({ message: 'The provided model identifier is invalid.' }, 400)];
+    const run = await chat('Hello');
+    expect(run).toMatchObject({ status: 'failed', error: 'Amazon Bedrock API error 400: The provided model identifier is invalid.' });
+  });
+
+  it('applies TITO_AI_MAX_TOKENS to Anthropic and fails tool use cut off by it', async () => {
+    const bodies: unknown[] = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return json({ stop_reason: 'max_tokens', content: [{ type: 'tool_use', id: 'toolu_1', name: 'list_objects', input: {} }] });
+    };
+    const provider = createProvider(resolveAiConfig({ ANTHROPIC_API_KEY: 'sk-ant-test', TITO_AI_MAX_TOKENS: '4096' }), fetchImpl)!;
+    await expect(provider.complete({ system: 'You are a test.', messages: [{ role: 'user', content: 'Hello' }], tools: [] })).rejects.toThrow('output token limit (4096 tokens)');
+    expect(bodies).toMatchObject([{ max_tokens: 4096 }]);
   });
 });

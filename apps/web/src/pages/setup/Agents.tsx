@@ -33,7 +33,7 @@ const autonomyOf = (a: AgentAutonomy) => AUTONOMY.find((x) => x.id === a) ?? AUT
 const isPalette = (c: string): c is PaletteColor => (PALETTE as readonly string[]).includes(c);
 // Tool names are keyed by the server's tool id in camelCase; unknown tools show their humanized id.
 const toolLabel = (name: string) => tryT(`setupAgents.toolNames.${name.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase())}`) ?? name.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
-// Brand names (openai, anthropic) have no message and are shown as-is.
+// Brand names (openai, anthropic, ergo) have no message and are shown as-is.
 const providerLabel = (provider: string) => tryT(`setupAgents.providers.${provider}`) ?? provider;
 
 function useTools() {
