@@ -5,6 +5,7 @@ import type { AutomationInput } from '../automation/engine.ts';
 import type { Principal } from '../platform/principal.ts';
 import type { ListViewInput } from '../platform/views.ts';
 import type { Services } from '../services.ts';
+import { paymentAutomation } from './payment-status.ts';
 
 export const AGENT_IDS = {
   copilot: 'agt_copilot',
@@ -377,7 +378,6 @@ function automations(processes: SeededProcesses): AutomationInput[] {
 }
 
 const money = (expr: string) => `{{CONCAT('$', TEXT(ROUND(BLANKVALUE(${expr}, 0), 2)))}}`;
-const paidStatus = (lookup: string) => `{{IF(BLANKVALUE(related.${lookup}.balance_due, 0) <= 0, 'Paid', 'Partially Paid')}}`;
 
 function operationsAutomations(): AutomationInput[] {
   const notify = (to: string, title: string, body?: string): AutomationAction => ({ type: 'notify', to, title, body });
@@ -396,24 +396,8 @@ function operationsAutomations(): AutomationInput[] {
       ],
       active: true,
     },
-    {
-      name: 'Apply customer payments',
-      description: 'Marks the invoice Paid or Partially Paid when an incoming payment is recorded against it.',
-      object: 'payment',
-      trigger: { type: 'saved', watchFields: ['amount', 'invoice'] },
-      conditions: all({ field: 'invoice', op: 'is_not_empty' }),
-      actions: [{ type: 'update_related', lookupField: 'invoice', fields: { status: paidStatus('invoice') } }],
-      active: true,
-    },
-    {
-      name: 'Apply vendor payments',
-      description: 'Marks the vendor bill Paid or Partially Paid when an outgoing payment is recorded against it.',
-      object: 'payment',
-      trigger: { type: 'saved', watchFields: ['amount', 'vendor_bill'] },
-      conditions: all({ field: 'vendor_bill', op: 'is_not_empty' }),
-      actions: [{ type: 'update_related', lookupField: 'vendor_bill', fields: { status: paidStatus('vendor_bill') } }],
-      active: true,
-    },
+    paymentAutomation('invoice'),
+    paymentAutomation('vendor_bill'),
     {
       name: 'Invoice paid',
       description: 'Tells the invoice owner when an invoice is paid in full.',

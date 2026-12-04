@@ -28,6 +28,7 @@ import { SsoService } from './platform/sso.ts';
 import { TranslationService } from './platform/translations.ts';
 import { UserService } from './platform/users.ts';
 import { AppService, ListViewService } from './platform/views.ts';
+import { upgradePaymentAutomations } from './seed/payment-status.ts';
 import { DEFAULT_TENANT_ID } from './tenancy/locator.ts';
 
 export interface Services {
@@ -82,6 +83,7 @@ export interface ServiceOptions {
 export async function createServices(config: Config, opts: ServiceOptions = {}): Promise<Services> {
   const db = opts.db ?? openDatabase(config.databaseUrl, { poolSize: opts.poolSize });
   await migrate(db);
+  await upgradePaymentAutomations(db);
   const s = await buildServices(config, db, opts);
   await s.agents.recoverInterrupted();
   await s.integrations.init();
