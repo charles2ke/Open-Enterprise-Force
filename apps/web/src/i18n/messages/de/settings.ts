@@ -71,6 +71,7 @@ export default {
     offline: 'Offlinemodus',
     openai: 'OpenAI-kompatibel',
     rulesEngine: 'Integrierte Regel-Engine',
+    endpoint: 'Modellaufrufe gehen an {host}.',
     configuredBy: 'Der Anbieter wird von einem Administrator über Umgebungsvariablen des Servers konfiguriert.',
   },
 

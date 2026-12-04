@@ -564,6 +564,8 @@ export interface AgentAction {
 export interface AiStatus {
   provider: 'openai' | 'anthropic' | 'ergo' | 'offline';
   model: string | null;
+  /** Host (and port) of the API that model calls go to; null for the offline rules engine. */
+  endpoint: string | null;
   /** True when an LLM provider is configured; false means the offline rules engine is used. */
   configured: boolean;
   note: string;

@@ -62,6 +62,7 @@ export default {
     offline: 'Offline-Regel-Engine',
     provider: 'Anbieter',
     model: 'Modell',
+    endpoint: 'Endpunkt',
     offlineNote:
       'Agenten funktionieren auch offline: Die Regel-Engine plant Tool-Aufrufe selbst (Agentenanweisungen werden nicht verwendet) – mit denselben Tools, Berechtigungen und Genehmigungsregeln. So können Sie alles ohne API-Schlüssel ausprobieren.',
   },

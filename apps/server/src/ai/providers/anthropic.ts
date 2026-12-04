@@ -1,4 +1,4 @@
-import { type LlmProvider, type LlmRequest, type LlmResponse, type ProviderOptions, outputLimitError, parseArgs, postJson } from './types.ts';
+import { apiKeyFor, type LlmProvider, type LlmRequest, type LlmResponse, type ProviderOptions, outputLimitError, parseArgs, postJson } from './types.ts';
 
 const DEFAULT_MAX_TOKENS = 2048;
 
@@ -46,7 +46,7 @@ export class AnthropicProvider implements LlmProvider {
     const data = (await postJson(
       this.opts,
       `${this.opts.baseUrl}/messages`,
-      { 'x-api-key': this.opts.apiKey ?? '', 'anthropic-version': '2023-06-01' },
+      { 'x-api-key': (await apiKeyFor(this.opts)) ?? '', 'anthropic-version': '2023-06-01' },
       body,
       'Anthropic',
     )) as { stop_reason?: string | null; content?: { type: string; text?: string; id?: string; name?: string; input?: unknown }[] };

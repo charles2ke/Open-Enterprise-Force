@@ -84,6 +84,8 @@ export default {
     /** An AI provider that implements the OpenAI API. */
     openai: 'OpenAI-compatible',
     rulesEngine: 'Built-in rules engine',
+    /** {host}: host name of the API that model calls go to, e.g. bedrock-runtime.us-west-2.amazonaws.com. */
+    endpoint: 'Model calls go to {host}.',
     configuredBy: 'The provider is configured by an administrator through server environment variables.',
   },
 

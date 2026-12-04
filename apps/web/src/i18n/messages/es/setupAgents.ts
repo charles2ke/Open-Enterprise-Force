@@ -62,6 +62,7 @@ export default {
     offline: 'Motor de reglas sin conexión',
     provider: 'Proveedor',
     model: 'Modelo',
+    endpoint: 'Punto de conexión',
     offlineNote:
       'Los agentes también funcionan sin conexión: el motor de reglas planifica por sí mismo las llamadas a herramientas (no se usan las instrucciones del agente) con las mismas herramientas, permisos y reglas de aprobación, para que pueda probarlo todo sin una clave de API.',
   },

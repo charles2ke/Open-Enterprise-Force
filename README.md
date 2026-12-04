@@ -629,7 +629,8 @@ key is set. Agents rely on tool calling, so choose a model that supports it.
     with a new one before then, or use a long-term key from the Bedrock console (some accounts deactivate those
     automatically, which shows up as authentication errors in agent runs). The key's AWS identity needs
     `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the Amazon Ergo 1.0 inference profiles and
-    foundation model. Other AWS credentials, such as IAM roles, are not used.
+    foundation model. To use AWS credentials, such as an IAM role, instead, see
+    [AWS credentials for Amazon Bedrock](#aws-credentials-for-amazon-bedrock).
   - **Model**: `global.amazon.ergo-1.0` by default, which AWS may run in any commercial Region. To keep requests in
     US Regions, set `TITO_AI_MODEL=us.amazon.ergo-1.0`. The base model ID, `amazon.ergo-1.0`, can't be called.
   - **Output limit**: the model always reasons, and reasoning counts toward the output limit. titoForce allows 16,384
@@ -647,6 +648,11 @@ key is set. Agents rely on tool calling, so choose a model that supports it.
   `OPENAI_BASE_URL=http://localhost:11434/v1` and a `TITO_AI_MODEL` the server provides. Without
   `TITO_AI_PROVIDER`, agents stay offline.
 
+- **AWS AI Factories and other Amazon Bedrock models**: see below.
+
+Setup → _Agents_ and Settings show the host that model calls go to, next to the provider and model, so an
+administrator can check where prompts are sent.
+
 Two settings apply to every provider that supports them:
 
 - `TITO_AI_MAX_TOKENS` limits the output of each model call, reasoning included. Unset, OpenAI-compatible APIs use their
@@ -654,6 +660,70 @@ Two settings apply to every provider that supports them:
   it calls a tool, the run fails with an error that says so, and no tool is called.
 - `TITO_AI_REASONING_EFFORT` is sent as `reasoning_effort` to OpenAI-compatible APIs, including AWS Ergo. Leave it
   unset for models that don't reason, since they reject it.
+
+#### AWS credentials for Amazon Bedrock
+
+With `TITO_AI_AUTH=aws-iam`, titoForce signs short-term Amazon Bedrock API keys with AWS credentials instead of
+reading a key, using [`@aws/bedrock-token-generator`](https://www.npmjs.com/package/@aws/bedrock-token-generator).
+Credentials come from the AWS SDK's default chain: `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `AWS_PROFILE` and
+shared config (SSO included), web identity, and container or EC2 instance roles. Each token is requested for an hour
+and reused until 5 minutes before it, or the temporary credentials that signed it, expire; then a new one is signed,
+so agents keep working without a restart. The token is signed for `AWS_REGION` (default `us-west-2`).
+
+It works with `TITO_AI_PROVIDER` set to `ergo`, `anthropic` or `openai`, and must name one of them. Any API key
+variable is then ignored, and the providers call Amazon Bedrock unless their base URL is set:
+
+- `ergo`: as above, `{Bedrock endpoint}/openai/v1`.
+- `anthropic`: Bedrock's Anthropic Messages API, `{Bedrock endpoint}/anthropic/v1/messages`, with the token in
+  `x-api-key`. `ANTHROPIC_BASE_URL` overrides the base URL.
+- `openai`: Bedrock's OpenAI-compatible API, `{Bedrock endpoint}/openai/v1/chat/completions`, with the token as a
+  bearer token. `OPENAI_BASE_URL` overrides the base URL.
+
+The Bedrock endpoint is `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` if set, otherwise
+`https://bedrock-runtime.<AWS_REGION>.amazonaws.com`. The AWS identity needs `bedrock:CallWithBearerToken` as well
+as `bedrock:InvokeModel` on the models. Set `TITO_AI_MODEL` to a Bedrock model or inference profile ID, since the
+`anthropic` and `openai` defaults are not Bedrock IDs.
+
+#### AWS AI Factories
+
+An [AWS AI Factory](https://aws.amazon.com/about-aws/global-infrastructure/ai-factories/) serves Claude and OpenAI
+models through Amazon Bedrock inside your own data center. To keep every agent model call there, point titoForce at
+the factory's Bedrock endpoint:
+
+```sh
+# Claude, through the Anthropic Messages API
+TITO_AI_PROVIDER=anthropic
+TITO_AI_AUTH=aws-iam                    # or ANTHROPIC_API_KEY=<Bedrock API key> and ANTHROPIC_BASE_URL=<endpoint>/anthropic/v1
+AWS_REGION=<the factory's Region>
+AWS_ENDPOINT_URL_BEDROCK_RUNTIME=https://<the factory's Bedrock runtime endpoint>
+TITO_AI_MODEL=<Bedrock model ID of a Claude model>
+TITO_AI_MAX_TOKENS=4096                 # optional; Anthropic defaults to 2,048
+
+# OpenAI models, through the OpenAI-compatible API
+TITO_AI_PROVIDER=openai
+TITO_AI_AUTH=aws-iam                    # or OPENAI_API_KEY=<Bedrock API key> and OPENAI_BASE_URL=<endpoint>/openai/v1
+AWS_REGION=<the factory's Region>
+AWS_ENDPOINT_URL_BEDROCK_RUNTIME=https://<the factory's Bedrock runtime endpoint>
+TITO_AI_MODEL=<Bedrock model ID of an OpenAI model>
+TITO_AI_MAX_TOKENS=16384                # optional; reasoning models count reasoning toward it
+```
+
+Then check that Setup → _Agents_ shows the factory's host as the endpoint. Which APIs Bedrock offers varies by
+model, so use the one AWS documents for the model you choose.
+
+- **Private CA**: if the factory's endpoint uses a certificate from a private CA, start titoForce with
+  `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` (an environment variable of the process; the `.env` file is read too late for
+  it). The built-in `fetch` that makes model calls honours it.
+- **AWS Ergo** is not among the models AWS lists for AI Factories. Running it there would mean serving its open
+  weights yourself, e.g. with vLLM, and pointing `OPENAI_BASE_URL` at that server.
+- **No separate `bedrock` provider**: the `anthropic` and `openai` providers already speak the APIs Bedrock offers
+  for these models, so titoForce reuses them rather than adding a provider for Bedrock's own Converse API.
+
+**What was verified**: none of this has been tested against an AWS AI Factory or live Amazon Bedrock. AWS's public AI
+Factory pages don't document the endpoint hostnames, API paths or authentication inside a factory, so they are all
+configurable. The request URLs, headers and token format, the token refresh and the status display are tested
+against mocked APIs and fake AWS credentials. That Node.js's `fetch` trusts a CA added with `NODE_EXTRA_CA_CERTS` was
+checked locally against an HTTPS server with a self-signed CA (Node.js 24).
 
 ### Email, calendars and phone
 

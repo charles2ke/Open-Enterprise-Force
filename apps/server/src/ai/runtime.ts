@@ -19,6 +19,7 @@ import type { MetadataService } from '../platform/metadata.ts';
 import { assertManageAgents, objectPermission, type Principal, systemPrincipal, visibleDef } from '../platform/principal.ts';
 import { AppError, badRequest, forbidden, newId, notFound, nowIso, truncate } from '../util.ts';
 import { AnthropicProvider } from './providers/anthropic.ts';
+import { type AwsCredentialsProvider, BedrockTokenSource } from './providers/bedrock-auth.ts';
 import { ErgoProvider } from './providers/ergo.ts';
 import { OpenAiProvider } from './providers/openai.ts';
 import type { LlmMessage, LlmProvider } from './providers/types.ts';
@@ -80,12 +81,29 @@ interface ActionRow {
   decided_at: string | null;
 }
 
-export function createProvider(config: AiConfig, fetchImpl?: typeof fetch): LlmProvider | null {
-  const opts = { apiKey: config.apiKey, baseUrl: config.baseUrl, maxTokens: config.maxTokens, reasoningEffort: config.reasoningEffort, fetchImpl };
+export function createProvider(config: AiConfig, fetchImpl?: typeof fetch, awsCredentials?: AwsCredentialsProvider): LlmProvider | null {
+  const tokens = config.awsIam ? new BedrockTokenSource({ region: config.awsIam.region, credentials: awsCredentials }) : null;
+  const opts = {
+    apiKey: config.apiKey,
+    apiKeyProvider: tokens ? () => tokens.token() : undefined,
+    baseUrl: config.baseUrl,
+    maxTokens: config.maxTokens,
+    reasoningEffort: config.reasoningEffort,
+    fetchImpl,
+  };
   if (config.provider === 'openai') return new OpenAiProvider({ ...opts, model: config.model ?? 'gpt-4.1-mini' });
   if (config.provider === 'anthropic') return new AnthropicProvider({ ...opts, model: config.model ?? 'claude-sonnet-4-5' });
   if (config.provider === 'ergo') return new ErgoProvider({ ...opts, model: config.model ?? 'global.amazon.ergo-1.0' });
   return null;
+}
+
+/** Host (and port) of the API that model calls go to. */
+function endpointHost(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return baseUrl;
+  }
 }
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -115,13 +133,15 @@ export class AgentService {
   private deps: ToolDeps;
   private jobs: JobQueue;
   provider: LlmProvider | null;
+  private config: AiConfig;
   private locks = new Map<string, Promise<void>>();
 
-  constructor(db: Db, deps: ToolDeps, jobs: JobQueue, config: AiConfig, fetchImpl?: typeof fetch) {
+  constructor(db: Db, deps: ToolDeps, jobs: JobQueue, config: AiConfig, fetchImpl?: typeof fetch, awsCredentials?: AwsCredentialsProvider) {
     this.db = db;
     this.deps = deps;
     this.jobs = jobs;
-    this.provider = createProvider(config, fetchImpl);
+    this.config = config;
+    this.provider = createProvider(config, fetchImpl, awsCredentials);
   }
 
   status(): AiStatus {
@@ -129,11 +149,20 @@ export class AgentService {
       return {
         provider: 'offline',
         model: null,
+        endpoint: null,
         configured: false,
         note: 'No LLM provider is configured, so agents run on the built-in rules engine. It understands a fixed set of CRM commands (find, count, summarize, qualify, triage, create, update, log). Set OPENAI_API_KEY or ANTHROPIC_API_KEY, or TITO_AI_PROVIDER=ergo with AWS_BEARER_TOKEN_BEDROCK, to use an LLM.',
       };
     }
-    return { provider: this.provider.name, model: this.provider.model, configured: true, note: `Agents call ${this.provider.name} (${this.provider.model}) with tool calling.` };
+    const endpoint = endpointHost(this.config.baseUrl);
+    const auth = this.config.awsIam ? ', authenticated with short-term Amazon Bedrock tokens from AWS credentials' : '';
+    return {
+      provider: this.provider.name,
+      model: this.provider.model,
+      endpoint,
+      configured: true,
+      note: `Agents call ${this.provider.name} (${this.provider.model}) at ${endpoint} with tool calling${auth}.`,
+    };
   }
 
   tools(): ToolInfo[] {

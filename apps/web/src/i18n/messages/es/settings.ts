@@ -71,6 +71,7 @@ export default {
     offline: 'Modo sin conexión',
     openai: 'Compatible con OpenAI',
     rulesEngine: 'Motor de reglas integrado',
+    endpoint: 'Las llamadas al modelo van a {host}.',
     configuredBy: 'Un administrador configura el proveedor mediante variables de entorno del servidor.',
   },
 

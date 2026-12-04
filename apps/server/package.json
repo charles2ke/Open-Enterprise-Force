@@ -12,6 +12,8 @@
     "orgs": "node src/cli/orgs.ts"
   },
   "dependencies": {
+    "@aws-sdk/credential-providers": "^3.1185.0",
+    "@aws/bedrock-token-generator": "^1.1.0",
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^10.1.12",
     "@fastify/websocket": "^11.3.7",

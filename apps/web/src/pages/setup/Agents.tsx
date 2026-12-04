@@ -74,6 +74,12 @@ function StatusCard() {
                 <dt className="text-slate-500">{t('setupAgents.status.model')}</dt>
                 <dd className="font-medium text-slate-800">{s.model ?? '—'}</dd>
               </div>
+              {s.endpoint && (
+                <div className="flex min-w-0 gap-1.5">
+                  <dt className="text-slate-500">{t('setupAgents.status.endpoint')}</dt>
+                  <dd className="font-medium break-all text-slate-800">{s.endpoint}</dd>
+                </div>
+              )}
             </dl>
             <p className="mt-1.5 text-sm text-slate-600">{s.note}</p>
             {!s.configured && <p className="mt-1 text-xs text-slate-500">{t('setupAgents.status.offlineNote')}</p>}

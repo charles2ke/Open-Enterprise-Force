@@ -11,6 +11,8 @@ export interface AiConfig {
   maxTokens: number | null;
   /** Reasoning effort sent to OpenAI-compatible APIs, such as low, medium or high; null leaves the model's default. */
   reasoningEffort: string | null;
+  /** Set by TITO_AI_AUTH=aws-iam: calls carry short-term Amazon Bedrock tokens signed with AWS credentials in this Region. */
+  awsIam?: { region: string };
 }
 
 export interface IntegrationsConfig {
@@ -81,8 +83,18 @@ const ERGO_MAX_TOKENS = 16_384;
 
 const offline = (): AiConfig => ({ provider: 'offline', apiKey: null, baseUrl: '', model: null, maxTokens: null, reasoningEffort: null });
 
-/** Amazon Bedrock's OpenAI-compatible API, in the AWS Region or at the endpoint the AWS SDKs would use. */
-function bedrockBaseUrl(env: NodeJS.ProcessEnv): string {
+function awsRegion(env: NodeJS.ProcessEnv): string {
+  const region = env.AWS_REGION?.trim() || env.AWS_DEFAULT_REGION?.trim() || 'us-west-2';
+  // The API key is sent to a host named after the Region, so the Region must not be able to change it.
+  if (!/^[a-z]{2,}(-[a-z]+)+-\d{1,2}$/.test(region)) throw new Error(`AWS_REGION is not an AWS Region name: ${region}`);
+  return region;
+}
+
+/**
+ * An Amazon Bedrock API (`/openai/v1` for Chat Completions, `/anthropic/v1` for Anthropic Messages), in the AWS Region
+ * or at the endpoint the AWS SDKs would use.
+ */
+function bedrockBaseUrl(env: NodeJS.ProcessEnv, api: '/openai/v1' | '/anthropic/v1' = '/openai/v1'): string {
   const endpoint = env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME?.trim();
   if (endpoint) {
     let url: URL;
@@ -92,12 +104,9 @@ function bedrockBaseUrl(env: NodeJS.ProcessEnv): string {
       throw new Error(`AWS_ENDPOINT_URL_BEDROCK_RUNTIME is not a valid URL: ${endpoint}`);
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('AWS_ENDPOINT_URL_BEDROCK_RUNTIME must be an http(s) URL');
-    return `${url.origin}${url.pathname.replace(/\/+$/, '')}/openai/v1`;
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}${api}`;
   }
-  const region = env.AWS_REGION?.trim() || env.AWS_DEFAULT_REGION?.trim() || 'us-west-2';
-  // The API key is sent to this host, so the Region must not be able to change it.
-  if (!/^[a-z]{2,}(-[a-z]+)+-\d{1,2}$/.test(region)) throw new Error(`AWS_REGION is not an AWS Region name: ${region}`);
-  return `https://bedrock-runtime.${region}.amazonaws.com/openai/v1`;
+  return `https://bedrock-runtime.${awsRegion(env)}.amazonaws.com${api}`;
 }
 
 export function resolveAiConfig(env: NodeJS.ProcessEnv): AiConfig {
@@ -115,7 +124,31 @@ export function resolveAiConfig(env: NodeJS.ProcessEnv): AiConfig {
         : (env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com/v1');
     return { provider, apiKey: apiKey || null, baseUrl: baseUrl.replace(/\/+$/, ''), model: env.TITO_AI_MODEL || DEFAULT_MODELS[provider], ...tuning };
   };
+  const auth = (env.TITO_AI_AUTH ?? '').trim().toLowerCase();
+  if (auth && auth !== 'key' && auth !== 'aws-iam') throw new Error(`TITO_AI_AUTH must be key or aws-iam: ${env.TITO_AI_AUTH}`);
   if (requested === 'offline') return offline();
+  if (auth === 'aws-iam') {
+    // AWS credentials are only used for an explicitly chosen provider, which then defaults to Amazon Bedrock, so
+    // tokens signed with them never go to a non-AWS default endpoint.
+    if (requested !== 'ergo' && requested !== 'openai' && requested !== 'anthropic') {
+      throw new Error('TITO_AI_AUTH=aws-iam needs TITO_AI_PROVIDER=ergo, anthropic or openai');
+    }
+    const awsIam = { region: awsRegion(env) };
+    if (requested === 'ergo') {
+      return {
+        provider: 'ergo',
+        apiKey: null,
+        baseUrl: bedrockBaseUrl(env),
+        model: env.TITO_AI_MODEL || DEFAULT_MODELS.ergo,
+        maxTokens: tuning.maxTokens ?? ERGO_MAX_TOKENS,
+        reasoningEffort: tuning.reasoningEffort,
+        awsIam,
+      };
+    }
+    const explicit = (requested === 'openai' ? env.OPENAI_BASE_URL : env.ANTHROPIC_BASE_URL)?.trim();
+    const baseUrl = explicit ? explicit.replace(/\/+$/, '') : bedrockBaseUrl(env, requested === 'openai' ? '/openai/v1' : '/anthropic/v1');
+    return { provider: requested, apiKey: null, baseUrl, model: env.TITO_AI_MODEL || DEFAULT_MODELS[requested], ...tuning, awsIam };
+  }
   // Ergo is never auto-detected: other Bedrock tools read the same key variable, so a key alone doesn't ask for Ergo.
   if (requested === 'ergo') {
     if (!env.AWS_BEARER_TOKEN_BEDROCK) return offline();
