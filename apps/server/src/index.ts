@@ -23,7 +23,7 @@ await app.listen({ port: config.port, host: config.host });
 platform.onServices((_tenant, s) => s.integrations.start());
 const ai = services.agents.status();
 app.log.info(`titoForce is running at http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}`);
-app.log.info(`AI: ${ai.configured ? `${ai.provider} (${ai.model})` : 'offline rules engine (set OPENAI_API_KEY or ANTHROPIC_API_KEY to use an LLM)'}`);
+app.log.info(`AI: ${ai.configured ? `${ai.provider} (${ai.model})` : 'offline rules engine (set OPENAI_API_KEY or ANTHROPIC_API_KEY, or TITO_AI_PROVIDER=ergo with AWS_BEARER_TOKEN_BEDROCK, to use an LLM)'}`);
 if (seed.demo) app.log.info('Demo data is loaded: sign in as maria@titoforce.example (or any demo user) with password "titoforce"');
 if (!config.secretKey && process.env.NODE_ENV === 'production') app.log.warn('TITO_SECRET_KEY is not set: two-factor secrets and SSO client secrets are stored unencrypted');
 const organizations = await platform.listTenants();

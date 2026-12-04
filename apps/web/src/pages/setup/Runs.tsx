@@ -30,7 +30,7 @@ const stepStatuses = (): Record<AgentStepStatus, { label: string; color: string 
   rejected: { label: t('setupRuns.stepStatus.rejected'), color: 'gray' },
 });
 const triggerLabels = (): Record<AgentTrigger, string> => ({ chat: t('setupRuns.triggers.chat'), automation: t('setupRuns.triggers.automation'), record_action: t('setupRuns.triggers.recordAction'), api: t('setupRuns.triggers.api') });
-// Brand names (openai, anthropic) have no message and are shown as-is.
+// Brand names (openai, anthropic, ergo) have no message and are shown as-is.
 const providerLabel = (provider: string) => tryT(`setupRuns.providers.${provider}`) ?? provider;
 const seconds = (ms: number) => new Intl.NumberFormat(intlLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false }).format(Number((ms / 1000).toFixed(1)));
 

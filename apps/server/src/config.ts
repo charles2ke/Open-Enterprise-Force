@@ -2,10 +2,15 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 export interface AiConfig {
-  provider: 'openai' | 'anthropic' | 'offline';
+  /** `ergo` is AWS Ergo on Amazon Bedrock, called through Bedrock's OpenAI-compatible API. */
+  provider: 'openai' | 'anthropic' | 'ergo' | 'offline';
   apiKey: string | null;
   baseUrl: string;
   model: string | null;
+  /** Output token limit of each model call, reasoning included; null leaves the provider's default. */
+  maxTokens: number | null;
+  /** Reasoning effort sent to OpenAI-compatible APIs, such as low, medium or high; null leaves the model's default. */
+  reasoningEffort: string | null;
 }
 
 export interface IntegrationsConfig {
@@ -69,28 +74,69 @@ export function loadDotEnv(file = resolve(import.meta.dirname, '../../../.env'))
   if (existsSync(file)) process.loadEnvFile(file);
 }
 
-const DEFAULT_MODELS = { openai: 'gpt-4.1-mini', anthropic: 'claude-sonnet-4-5' } as const;
+const DEFAULT_MODELS = { openai: 'gpt-4.1-mini', anthropic: 'claude-sonnet-4-5', ergo: 'global.amazon.ergo-1.0' } as const;
+// Ergo always reasons, and reasoning counts toward the output limit, so AWS advises at least 8,192 tokens. Each
+// request also reserves its whole limit against the account's quota, which the model's 128,000 default would drain.
+const ERGO_MAX_TOKENS = 16_384;
+
+const offline = (): AiConfig => ({ provider: 'offline', apiKey: null, baseUrl: '', model: null, maxTokens: null, reasoningEffort: null });
+
+/** Amazon Bedrock's OpenAI-compatible API, in the AWS Region or at the endpoint the AWS SDKs would use. */
+function bedrockBaseUrl(env: NodeJS.ProcessEnv): string {
+  const endpoint = env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME?.trim();
+  if (endpoint) {
+    let url: URL;
+    try {
+      url = new URL(endpoint);
+    } catch {
+      throw new Error(`AWS_ENDPOINT_URL_BEDROCK_RUNTIME is not a valid URL: ${endpoint}`);
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('AWS_ENDPOINT_URL_BEDROCK_RUNTIME must be an http(s) URL');
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}/openai/v1`;
+  }
+  const region = env.AWS_REGION?.trim() || env.AWS_DEFAULT_REGION?.trim() || 'us-west-2';
+  // The API key is sent to this host, so the Region must not be able to change it.
+  if (!/^[a-z]{2,}(-[a-z]+)+-\d{1,2}$/.test(region)) throw new Error(`AWS_REGION is not an AWS Region name: ${region}`);
+  return `https://bedrock-runtime.${region}.amazonaws.com/openai/v1`;
+}
 
 export function resolveAiConfig(env: NodeJS.ProcessEnv): AiConfig {
   const requested = (env.TITO_AI_PROVIDER ?? '').toLowerCase();
+  const maxTokens = Number(env.TITO_AI_MAX_TOKENS);
+  const tuning = {
+    maxTokens: Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : null,
+    reasoningEffort: env.TITO_AI_REASONING_EFFORT?.trim().toLowerCase() || null,
+  };
   const pick = (provider: 'openai' | 'anthropic'): AiConfig => {
     const apiKey = provider === 'openai' ? env.OPENAI_API_KEY : env.ANTHROPIC_API_KEY;
     const baseUrl =
       provider === 'openai'
         ? (env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1')
         : (env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com/v1');
-    return { provider, apiKey: apiKey || null, baseUrl: baseUrl.replace(/\/+$/, ''), model: env.TITO_AI_MODEL || DEFAULT_MODELS[provider] };
+    return { provider, apiKey: apiKey || null, baseUrl: baseUrl.replace(/\/+$/, ''), model: env.TITO_AI_MODEL || DEFAULT_MODELS[provider], ...tuning };
   };
-  if (requested === 'offline') return { provider: 'offline', apiKey: null, baseUrl: '', model: null };
+  if (requested === 'offline') return offline();
+  // Ergo is never auto-detected: other Bedrock tools read the same key variable, so a key alone doesn't ask for Ergo.
+  if (requested === 'ergo') {
+    if (!env.AWS_BEARER_TOKEN_BEDROCK) return offline();
+    return {
+      provider: 'ergo',
+      apiKey: env.AWS_BEARER_TOKEN_BEDROCK,
+      baseUrl: bedrockBaseUrl(env),
+      model: env.TITO_AI_MODEL || DEFAULT_MODELS.ergo,
+      maxTokens: tuning.maxTokens ?? ERGO_MAX_TOKENS,
+      reasoningEffort: tuning.reasoningEffort,
+    };
+  }
   if (requested === 'openai' || requested === 'anthropic') {
     const cfg = pick(requested);
     // OpenAI-compatible local servers (e.g. Ollama) may not need a key when a custom base URL is set.
     if (cfg.apiKey || (requested === 'openai' && env.OPENAI_BASE_URL)) return cfg;
-    return { provider: 'offline', apiKey: null, baseUrl: '', model: null };
+    return offline();
   }
   if (env.OPENAI_API_KEY) return pick('openai');
   if (env.ANTHROPIC_API_KEY) return pick('anthropic');
-  return { provider: 'offline', apiKey: null, baseUrl: '', model: null };
+  return offline();
 }
 
 function publicUrl(raw: string | undefined): string | null {
