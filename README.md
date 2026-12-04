@@ -430,15 +430,18 @@ customized like any other:
   adjustments). Stock on hand is the sum of the movements, and stock value is on hand times unit cost. The item's
   owner is notified when a movement leaves stock at or below the reorder point.
 - **Procurement**: vendors, and **purchase orders** with lines that finance approves before they are sent. Goods
-  receipts add stock and mark the order partially or fully received.
+  receipts add stock and mark the order partially or fully received. Receipts cannot be edited or deleted.
 - **Finance**: customer **invoices** with lines and tax, vendor bills, and payments that mark them paid or partially
   paid. Due dates follow the payment terms. The general ledger has a chart of accounts and journal entries, which
-  only post when debits equal credits.
+  only post when debits equal credits. Lines of posted entries cannot be changed.
 - **Financials** page: open and overdue receivables and payables, aging, six months of cash flow and a trial
-  balance, computed from the records each person can read.
+  balance, computed from the records each person can read. A section is omitted if a required object or field is unreadable.
 - **Roles**: _Finance_ runs invoicing, payables, payments and the ledger, and approves purchase orders. _Operations_
   runs orders, inventory and purchasing, without access to the ledger. Sales roles manage sales orders, and sales and
   support roles can read stock and customer invoices.
+
+On an older database, Operations installation is skipped with a warning if a custom object uses an Operations API
+name or an existing role uses the ID `finance` or `operations`. Free the conflicting names and restart to retry.
 
 ### Email, calendars, phone and files
 
