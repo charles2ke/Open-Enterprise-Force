@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { UserDTO } from '@titoforce/shared';
-import type { Services } from '../services.ts';
+import { buildServices, type Services } from '../services.ts';
 import { nowIso } from '../util.ts';
 import { type DemoUserKey, type DemoUsers, seedDemoData } from './demo-data.ts';
 import { systemPrincipal } from '../platform/principal.ts';
@@ -144,8 +144,16 @@ export async function seedIfNeeded(s: Services, log: (msg: string) => void = () 
 
 /** Adds standard fields and apps introduced after a database was seeded. Fields an administrator already created with the same name are left alone. */
 export async function upgradeStandardObjects(s: Services): Promise<void> {
-  await addMeetingFields(s);
-  await installOperations(s);
+  await s.db.transaction(async (tx) => {
+    // Lock the organization's seed marker until all upgrade changes and the installation marker commit.
+    await tx.run("UPDATE settings SET value = value WHERE key = 'seeded_at'");
+    const upgrade = await buildServices(s.config, tx, { tenantId: s.tenantId });
+    await addMeetingFields(upgrade);
+    await installOperations(upgrade);
+  });
+  await s.metadata.load();
+  await s.users.refreshFieldRestrictions();
+  s.automations.invalidate();
 }
 
 async function addMeetingFields(s: Services): Promise<void> {

@@ -4,7 +4,7 @@ import { buildApp } from '../src/app.ts';
 import type { Principal } from '../src/platform/principal.ts';
 import { operationsObjects } from '../src/seed/objects.ts';
 import { upgradeStandardObjects } from '../src/seed/index.ts';
-import type { Services } from '../src/services.ts';
+import { buildServices, type Services } from '../src/services.ts';
 import { AppError, isoDate } from '../src/util.ts';
 import { createTestServices, demoUser, principal } from './helpers.ts';
 
@@ -210,6 +210,8 @@ describe('upgrading an organization seeded before the Operations app', () => {
       // Strip what the Operations app adds to get the database an earlier version would have seeded.
       await old.apps.delete(adminPrincipal, 'operations');
       await old.db.run(`DELETE FROM objects WHERE api_name IN (${names.map(() => '?').join(', ')})`, names);
+      await old.db.run(`DELETE FROM automations WHERE object_api_name IN (${names.map(() => '?').join(', ')})`, names);
+      old.automations.invalidate();
       await old.db.run("DELETE FROM roles WHERE id IN ('finance', 'operations')");
       await old.db.run("DELETE FROM settings WHERE key = 'operations_installed'");
       for (const role of await old.users.listRoles()) {
@@ -229,7 +231,24 @@ describe('upgrading an organization seeded before the Operations app', () => {
       expect((await old.apps.list()).some((a) => a.id === 'operations')).toBe(false);
 
       await old.metadata.deleteObject('invoice');
-      await upgradeStandardObjects(old);
+      const transaction = old.db.transaction.bind(old.db);
+      const interrupted = vi.spyOn(old.db, 'transaction').mockImplementationOnce((fn) =>
+        transaction(async (tx) => {
+          await fn(tx);
+          throw new Error('Interrupted upgrade');
+        }),
+      );
+      await expect(upgradeStandardObjects(old)).rejects.toThrow('Interrupted upgrade');
+      interrupted.mockRestore();
+      expect(old.metadata.get('vendor')).toBeUndefined();
+      expect(await old.db.get("SELECT value FROM settings WHERE key = 'operations_installed'")).toBeUndefined();
+      expect(await old.db.get("SELECT api_name FROM objects WHERE api_name = 'vendor'")).toBeUndefined();
+
+      const other = await buildServices(old.config, old.db, { tenantId: old.tenantId });
+      await other.automations.list();
+      await Promise.all([upgradeStandardObjects(old), upgradeStandardObjects(other)]);
+      expect(other.metadata.get('vendor')?.isCustom).toBe(false);
+      expect((await other.automations.list()).filter((a) => a.name === 'Low stock alert')).toHaveLength(1);
       await upgradeStandardObjects(old);
       for (const name of names) expect(old.metadata.get(name)?.isCustom, name).toBe(false);
       expect((await old.users.getRole('finance'))?.permissions.objects.invoice?.read).toBe('all');
