@@ -428,12 +428,15 @@ customized like any other:
   order's status follows. The order's owner hears when it ships, and finance is asked to invoice delivered orders.
 - **Inventory**: warehouses, inventory items with a reorder point, and stock movements (receipts, shipments and
   adjustments). Stock on hand is the sum of the movements, and stock value is on hand times unit cost. The item's
-  owner is notified when a movement leaves stock at or below the reorder point.
+  owner is notified when a movement leaves stock at or below the reorder point, also when a movement's quantity, type
+  or item is changed or the movement is deleted. Each item's last movement is refreshed when movements change.
 - **Procurement**: vendors, and **purchase orders** with lines that finance approves before they are sent. Goods
   receipts add stock and mark the order partially or fully received. Receipts cannot be edited or deleted.
 - **Finance**: customer **invoices** with lines and tax, vendor bills, and payments that mark them paid or partially
-  paid. Due dates follow the payment terms. The general ledger has a chart of accounts and journal entries, which
-  only post when debits equal credits. Lines of posted entries cannot be changed.
+  paid. When a payment is deleted or no longer applied to a document, that document goes back to partially paid, or
+  to sent (invoices) or approved (bills) if nothing is paid; void documents stay void. Due dates follow the payment
+  terms. The general ledger has a chart of accounts and journal entries, which only post when debits equal credits.
+  Lines of posted entries cannot be changed.
 - **Financials** page: open and overdue receivables and payables, aging, six months of cash flow and a trial
   balance, computed from the records each person can read. A section is omitted if a required object or field is unreadable.
 - **Roles**: _Finance_ runs invoicing, payables, payments and the ledger, and approves purchase orders. _Operations_

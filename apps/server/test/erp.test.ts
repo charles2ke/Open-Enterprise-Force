@@ -175,6 +175,124 @@ describe('Operations automations', () => {
   });
 });
 
+describe('Operations reconciliation', () => {
+  const daysAgo = (n: number) => isoDate(new Date(Date.now() - n * 86_400_000));
+
+  it('reopens invoices and bills when their payments are moved, detached or deleted, keeping Void', async () => {
+    const helix = await byName('account', 'Helix Biotech');
+    const vendor = await byName('vendor', 'Shenzhen Embedded Co.');
+    const invoice = async (name: string) => {
+      const doc = await s.records.create(benjamin, 'invoice', { name, account: helix.id, status: 'Sent', invoice_date: today() });
+      await s.records.create(benjamin, 'invoice_line', { name: 'Services', invoice: doc.id, quantity: 1, unit_price: 1_000 });
+      return doc;
+    };
+    const bill = (name: string) => s.records.create(benjamin, 'vendor_bill', { name, vendor: vendor.id, status: 'Approved', bill_date: today(), amount: 1_000 });
+    const pay = (name: string, fields: RecordData) => s.records.create(benjamin, 'payment', { name, payment_date: today(), ...fields });
+    const statuses = (...docs: CrmRecord[]) => Promise.all(docs.map(async (d) => (await reload(d)).fields.status));
+
+    const [a, b, c] = [await invoice('INV-R1'), await invoice('INV-R2'), await invoice('INV-R3')];
+    const first = await pay('PAY-R1', { direction: 'Incoming', invoice: a.id, amount: 600 });
+    const second = await pay('PAY-R2', { direction: 'Incoming', invoice: a.id, amount: 400 });
+    expect(await statuses(a, b)).toEqual(['Paid', 'Sent']);
+    await s.records.update(benjamin, 'payment', second.id, { invoice: b.id });
+    expect(await statuses(a, b)).toEqual(['Partially Paid', 'Partially Paid']);
+    await s.records.delete(benjamin, 'payment', first.id);
+    await s.records.update(benjamin, 'payment', second.id, { invoice: null });
+    expect(await statuses(a, b)).toEqual(['Sent', 'Sent']);
+
+    // Void documents stay void when their payments leave.
+    const full = await pay('PAY-R3', { direction: 'Incoming', invoice: c.id, amount: 1_000 });
+    await s.records.update(benjamin, 'invoice', c.id, { status: 'Void' });
+    await s.records.update(benjamin, 'payment', full.id, { invoice: a.id });
+    expect(await statuses(a, c)).toEqual(['Paid', 'Void']);
+
+    const [x, y] = [await bill('BILL-R1'), await bill('BILL-R2')];
+    await s.records.update(benjamin, 'payment', full.id, { direction: 'Outgoing', invoice: null, vendor_bill: x.id });
+    expect(await statuses(a, x)).toEqual(['Sent', 'Paid']);
+    await s.records.update(benjamin, 'payment', full.id, { vendor_bill: y.id });
+    expect(await statuses(x, y)).toEqual(['Approved', 'Paid']);
+    const part = await pay('PAY-R4', { direction: 'Outgoing', vendor_bill: x.id, amount: 250 });
+    expect(await statuses(x)).toEqual(['Partially Paid']);
+    await s.records.delete(benjamin, 'payment', part.id);
+    await s.records.update(benjamin, 'vendor_bill', y.id, { status: 'Void' });
+    await s.records.delete(benjamin, 'payment', full.id);
+    expect(await statuses(x, y)).toEqual(['Approved', 'Void']);
+  });
+
+  const stockItem = async (name: string, reorderPoint: number | null) => {
+    const { fields } = await byName('inventory_item', 'Rugged Field Tablet · AUS');
+    return s.records.create(mateo, 'inventory_item', { name, product: fields.product, warehouse: fields.warehouse, reorder_point: reorderPoint });
+  };
+  const move = (item: CrmRecord, type: string, quantity: number, date: string) =>
+    s.records.create(mateo, 'stock_movement', { name: `${type} ${quantity}`, inventory_item: item.id, type, quantity, movement_date: date });
+  const count = async (title: string) => (await notificationsFor('mateo')).filter((t) => t === title).length;
+
+  it('refreshes the last movement and checks the reorder point again when movements change', async () => {
+    const spare = await stockItem('Spare Tablets · AUS', 5);
+    const alerts = () => count('📦 Low stock: Spare Tablets · AUS');
+
+    const opening = await move(spare, 'Receipt', 10, daysAgo(3));
+    const shipment = await move(spare, 'Shipment', 6, daysAgo(2));
+    expect(await alerts()).toBe(1);
+    const receipt = await move(spare, 'Receipt', 3, daysAgo(1));
+    expect((await reload(spare)).fields).toMatchObject({ on_hand: 7, needs_reorder: false, last_movement: receipt.id });
+
+    // Deleting the latest receipt falls back to the shipment before it, leaving stock low again.
+    await s.records.delete(mateo, 'stock_movement', receipt.id);
+    expect((await reload(spare)).fields).toMatchObject({ on_hand: 4, needs_reorder: true, last_movement: shipment.id, last_movement_date: daysAgo(2) });
+    expect(await alerts()).toBe(2);
+
+    // A larger shipment is still the last movement, and alerts again.
+    await s.records.update(mateo, 'stock_movement', shipment.id, { quantity: 7 });
+    expect((await reload(spare)).fields).toMatchObject({ on_hand: 3, last_movement: shipment.id });
+    expect(await alerts()).toBe(3);
+
+    // Edits that don't move stock don't alert, even when another movement becomes the latest.
+    await s.records.update(mateo, 'stock_movement', shipment.id, { name: 'Field team order' });
+    await s.records.update(mateo, 'stock_movement', opening.id, { movement_date: today() });
+    expect((await reload(spare)).fields).toMatchObject({ on_hand: 3, last_movement: opening.id, last_movement_date: today() });
+    expect(await alerts()).toBe(3);
+
+    // A movement moved to another item updates both items.
+    const demo = await stockItem('Demo Tablets · AUS', null);
+    const stray = await move(demo, 'Receipt', 2, daysAgo(4));
+    await s.records.update(mateo, 'stock_movement', stray.id, { inventory_item: spare.id });
+    const left = (await reload(demo)).fields;
+    expect([left.last_movement ?? null, left.last_movement_date ?? null]).toEqual([null, null]);
+    expect((await reload(spare)).fields).toMatchObject({ on_hand: 5, last_movement: opening.id });
+    expect(await alerts()).toBe(4);
+  });
+
+  it('runs each automation watching the last movement once per stock change, and only while active', async () => {
+    const loaners = await stockItem('Loaner Tablets · AUS', 5);
+    await move(loaners, 'Receipt', 8, daysAgo(2));
+    const shipment = await move(loaners, 'Shipment', 2, daysAgo(1));
+    const lowStock = (await s.automations.list('inventory_item')).find((a) => a.name === 'Low stock alert')!;
+    const check = await s.automations.create({
+      name: 'Stock check',
+      description: '',
+      object: 'inventory_item',
+      trigger: { type: 'updated', watchFields: ['last_movement', 'last_movement_date'] },
+      conditions: null,
+      actions: [{ type: 'notify', to: 'owner', title: 'Stock check: {{record.name}}' }],
+      active: true,
+    }, admin.userId);
+    const runs = async () => [await count('Stock check: Loaner Tablets · AUS'), await count('📦 Low stock: Loaner Tablets · AUS')];
+    try {
+      // The shipment stays the last movement but gets a new date, which already runs Stock check.
+      await s.records.update(mateo, 'stock_movement', shipment.id, { quantity: 4, movement_date: today() });
+      expect(await runs()).toEqual([1, 1]);
+      await s.automations.update(lowStock.id, { active: false });
+      await s.records.update(mateo, 'stock_movement', shipment.id, { quantity: 5 });
+      expect((await reload(loaners)).fields.on_hand).toBe(3);
+      expect(await runs()).toEqual([2, 1]);
+    } finally {
+      await s.automations.update(lowStock.id, { active: true });
+      await s.automations.delete(check.id);
+    }
+  });
+});
+
 describe('Operations validation', () => {
   const rejects = async (object: string, fields: RecordData, id?: string) => {
     const write = id ? s.records.update(benjamin, object, id, fields) : s.records.create(benjamin, object, fields);

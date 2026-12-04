@@ -197,7 +197,8 @@ function coerceFormula(f: FieldDef, v: unknown): unknown {
   }
 }
 
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** Whether two field values are equal, as updates compare them to find the changed fields. */
+export const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 export interface WriteOptions {
   /** Skip events (and therefore automations), e.g. for seeding. */

@@ -176,10 +176,20 @@ export class AutomationService {
     return true;
   }
 
-  async handle(e: RecordChangeEvent): Promise<void> {
+  /**
+   * Runs the active automations that watch `field`, as if it had changed. For a field that summarizes other records
+   * and can keep its value although they changed, such as an inventory item's last movement after a movement edit.
+   * Automations that also watch a field in `skip` are left out: an update of those fields has already run them.
+   */
+  async rerunWatching(record: CrmRecord, field: string, principal: Principal, skip: string[] = []): Promise<void> {
+    const e: RecordChangeEvent = { type: 'updated', object: record.object, record, previous: record, changed: [field], principal };
+    await this.handle(e, (a) => !!a.trigger.watchFields?.includes(field) && !a.trigger.watchFields.some((w) => skip.includes(w)));
+  }
+
+  async handle(e: RecordChangeEvent, only?: (a: AutomationDef) => boolean): Promise<void> {
     const depth = e.principal.depth ?? 0;
     if (depth >= MAX_AUTOMATION_DEPTH) return;
-    const candidates = (await this.all()).filter((a) => a.active && a.object === e.object && this.matchesTrigger(a, e));
+    const candidates = (await this.all()).filter((a) => a.active && a.object === e.object && this.matchesTrigger(a, e) && (!only || only(a)));
     if (!candidates.length) return;
     const types = fieldTypes(this.metadata, e.object);
     let record: CrmRecord = e.record;
