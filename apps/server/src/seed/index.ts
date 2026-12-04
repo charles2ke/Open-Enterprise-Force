@@ -171,7 +171,7 @@ const OPERATIONS_INSTALLED = 'operations_installed';
 /**
  * Adds the Operations (ERP) app to an organization seeded before it existed: its objects, the "Hardware" product family,
  * role permissions for the new objects, the Finance and Operations roles and the app configuration. Runs once. Nothing
- * is installed while custom objects use one of its API names (rename or delete them, then restart).
+ * is installed while custom objects or roles use its names (rename or delete them, then restart).
  */
 async function installOperations(s: Services): Promise<void> {
   if (!(await getSetting(s, 'seeded_at')) || (await getSetting(s, OPERATIONS_INSTALLED))) return;
@@ -179,6 +179,12 @@ async function installOperations(s: Services): Promise<void> {
   const clashes = defs.filter((d) => s.metadata.get(d.apiName)?.isCustom).map((d) => d.apiName);
   if (clashes.length) {
     console.warn(`The Operations app was not installed: custom objects already use the names ${clashes.join(', ')}.`);
+    return;
+  }
+  const roleClashes: string[] = [];
+  for (const id of OPERATIONS_ROLES) if (await s.users.getRole(id)) roleClashes.push(id);
+  if (roleClashes.length) {
+    console.warn(`The Operations app was not installed: existing roles already use the IDs ${roleClashes.join(', ')}.`);
     return;
   }
   s.metadata.validateAll(defs);

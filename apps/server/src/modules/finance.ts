@@ -1,6 +1,6 @@
 import type { CrmRecord, FilterGroup } from '@titoforce/shared';
 import type { MetadataService } from '../platform/metadata.ts';
-import { objectPermission, type Principal } from '../platform/principal.ts';
+import { canSeeField, objectPermission, type Principal } from '../platform/principal.ts';
 import type { RecordService } from '../platform/records.ts';
 import { isoDate } from '../util.ts';
 
@@ -41,7 +41,7 @@ export interface TrialBalanceRow {
 
 export interface FinanceSummary {
   asOf: string;
-  /** Sections are null when the user cannot read the underlying objects. */
+  /** Sections are null when an underlying object or required field is unavailable or unreadable. */
   receivables: OpenBalances | null;
   payables: OpenBalances | null;
   cashFlow: CashFlowMonth[] | null;
@@ -74,17 +74,23 @@ export class FinanceService {
   async summary(principal: Principal, today = new Date()): Promise<FinanceSummary> {
     const state = { truncated: false };
     const asOf = isoDate(today);
-    const receivables = this.readable(principal, 'invoice') ? await this.openBalances(principal, 'invoice', ['Sent', 'Partially Paid'], asOf, state) : null;
-    const payables = this.readable(principal, 'vendor_bill') ? await this.openBalances(principal, 'vendor_bill', ['Approved', 'Partially Paid'], asOf, state) : null;
-    const cashFlow = this.readable(principal, 'payment') ? await this.cashFlow(principal, today, state) : null;
-    const trialBalance = ['gl_account', 'journal_entry', 'journal_line'].every((o) => this.readable(principal, o)) ? await this.trialBalance(principal, state) : null;
+    const receivables = this.readable(principal, 'invoice', ['status', 'balance_due', 'due_date']) ? await this.openBalances(principal, 'invoice', ['Sent', 'Partially Paid'], asOf, state) : null;
+    const payables = this.readable(principal, 'vendor_bill', ['status', 'balance_due', 'due_date']) ? await this.openBalances(principal, 'vendor_bill', ['Approved', 'Partially Paid'], asOf, state) : null;
+    const cashFlow = this.readable(principal, 'payment', ['payment_date', 'direction', 'amount']) ? await this.cashFlow(principal, today, state) : null;
+    const trialBalance = this.readable(principal, 'gl_account', ['account_number', 'account_name', 'account_type'])
+      && this.readable(principal, 'journal_entry', ['status'])
+      && this.readable(principal, 'journal_line', ['journal_entry', 'gl_account', 'debit', 'credit'])
+      ? await this.trialBalance(principal, state) : null;
     return { asOf, receivables, payables, cashFlow, trialBalance, truncated: state.truncated };
   }
 
-  /** Standard Operations objects the principal can read (custom objects with the same API name are ignored). */
-  private readable(principal: Principal, object: string): boolean {
+  /** Require a readable standard object and every field used by the section, including filters. */
+  private readable(principal: Principal, object: string, fields: string[]): boolean {
     const def = this.metadata.get(object);
-    return !!def && !def.isCustom && objectPermission(principal, object).read !== 'none';
+    return !!def && !def.isCustom && objectPermission(principal, object).read !== 'none' && fields.every((name) => {
+      const field = def.fields.find((f) => f.apiName === name);
+      return !!field && canSeeField(principal, object, field);
+    });
   }
 
   private async all(principal: Principal, object: string, filters: FilterGroup | null, state: { truncated: boolean }): Promise<CrmRecord[]> {
