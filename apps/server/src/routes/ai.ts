@@ -18,7 +18,7 @@ export function aiRoutes(app: FastifyInstance, s: Services): void {
   app.get('/api/ai/status', async (req) => {
     const a = auth(req);
     if (!statuses.hit(`${tenantOf(req).id}:${a.user.id}`)) throw new AppError(429, 'rate_limited', 'Too many status requests. Please wait a minute.');
-    return s.agents.status();
+    return s.agents.status(a.principal);
   });
 
   app.get('/api/ai/tools', async (req) => {
