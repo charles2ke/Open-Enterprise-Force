@@ -237,6 +237,73 @@ describe('operator accounts', () => {
     expect((await get('/api/operator/session', { cookie: operator })).statusCode).toBe(200);
   });
 
+  it('rejects a login whose verified password was changed before session creation', async () => {
+    const store = platform.operators!;
+    const db = (await platform.servicesFor(platform.defaultTenant())).db;
+    await store.add({ email: 'race@ops.test', name: 'Race', password: 'original-password' });
+    const existing = await store.login('race@ops.test', 'original-password');
+    let resume!: () => void;
+    let entered!: () => void;
+    const paused = new Promise<void>((resolve) => (entered = resolve));
+    const gate = new Promise<void>((resolve) => (resume = resolve));
+    const transaction = db.transaction.bind(db);
+    const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(async (fn, opts) => {
+      entered();
+      await gate;
+      return transaction(fn, opts);
+    });
+    const pending = store.login('race@ops.test', 'original-password');
+    try {
+      await paused;
+      await store.setPassword('race@ops.test', 'replacement-password');
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
+    await expect(pending).rejects.toMatchObject({ status: 401, code: 'invalid_credentials' });
+    expect(await store.resolveSession(existing.token)).toBeNull();
+    const fresh = await store.login('race@ops.test', 'replacement-password');
+    expect(await store.resolveSession(fresh.token)).toMatchObject({ email: 'race@ops.test' });
+    await store.remove('race@ops.test');
+  });
+
+  it('revokes a session when a password change follows its creation', async () => {
+    const store = platform.operators!;
+    const db = (await platform.servicesFor(platform.defaultTenant())).db;
+    await store.add({ email: 'race@ops.test', name: 'Race', password: 'original-password' });
+    let resume!: () => void;
+    let entered!: () => void;
+    const paused = new Promise<void>((resolve) => (entered = resolve));
+    const gate = new Promise<void>((resolve) => (resume = resolve));
+    const transaction = db.transaction.bind(db);
+    const spy = vi.spyOn(db, 'transaction').mockImplementationOnce((fn, opts) =>
+      transaction(async (tx) => {
+        const run = tx.run.bind(tx);
+        vi.spyOn(tx, 'run').mockImplementationOnce(async (sql, params) => {
+          const result = await run(sql, params);
+          entered();
+          await gate;
+          return result;
+        });
+        return fn(tx);
+      }, opts),
+    );
+    const pending = store.login('race@ops.test', 'original-password');
+    let change!: Promise<unknown>;
+    try {
+      await paused;
+      change = store.setPassword('race@ops.test', 'replacement-password');
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
+    const session = await pending;
+    await change;
+    expect(await store.resolveSession(session.token)).toBeNull();
+    expect(await store.resolveSession((await store.login('race@ops.test', 'replacement-password')).token)).toMatchObject({ email: 'race@ops.test' });
+    await store.remove('race@ops.test');
+  });
+
   it('validates new operators', async () => {
     const store = platform.operators!;
     await expect(store.add({ ...OPERATOR, email: 'OLIVE@ops.test' })).rejects.toMatchObject({ status: 409 });

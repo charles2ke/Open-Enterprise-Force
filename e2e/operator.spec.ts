@@ -25,6 +25,7 @@ test('an operator creates, suspends, resumes and deletes an organization in the 
     const defaultRow = page.getByRole('row').filter({ has: page.getByText('Default', { exact: true }) });
     await expect(defaultRow).toHaveCount(1);
     await expect(defaultRow.getByRole('button', { name: /^More actions/ })).toHaveCount(0);
+    await expect(defaultRow.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/?org=default');
 
     await page.getByRole('button', { name: 'New organization' }).click();
     const dialog = page.getByRole('dialog', { name: 'New organization' });
@@ -99,7 +100,19 @@ test('an operator creates, suspends, resumes and deletes an organization in the 
     await expect(row).toHaveCount(0);
     expect((await orgLogin(password)).status()).toBe(404);
 
-    await page.getByRole('button', { name: 'Sign out' }).click();
+    const signOut = page.getByRole('button', { name: 'Sign out' });
+    await page.route('**/api/operator/logout', (route) => route.fulfill({ status: 500, body: 'Server error' }));
+    await signOut.click();
+    await expect(signOut).toBeEnabled();
+    await expect(page.getByText(`Signed in as ${OPERATOR.name}`)).toBeVisible();
+    expect((await page.request.get('/api/operator/session')).status()).toBe(200);
+    await page.unroute('**/api/operator/logout');
+    await page.route('**/api/operator/logout', (route) => route.abort());
+    await signOut.click();
+    await expect(signOut).toBeEnabled();
+    await expect(page.getByText(`Signed in as ${OPERATOR.name}`)).toBeVisible();
+    await page.unroute('**/api/operator/logout');
+    await signOut.click();
     await expect(signInButton).toBeVisible();
     expect((await page.request.get('/api/operator/session')).status()).toBe(401);
   } finally {
@@ -112,4 +125,30 @@ test('an operator creates, suspends, resumes and deletes an organization in the 
       await request.post('/api/operator/logout', { data: {} });
     }
   }
+});
+
+test('opens the default organization on the base domain despite a remembered organization', async ({ page }) => {
+  await page.route('**/api/operator/organizations', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, baseDomain: '127.0.0.1' } });
+  });
+  await page.goto('/operator');
+  await page.getByLabel('Email').fill(OPERATOR.email);
+  await page.getByLabel('Password').fill(OPERATOR.password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const defaultRow = page.getByRole('row').filter({ has: page.getByText('Default', { exact: true }) });
+  const link = defaultRow.getByRole('link', { name: 'Open' });
+  await expect(link).toHaveAttribute('href', `${new URL(page.url()).origin}/?org=default`);
+  await page.evaluate(() => {
+    localStorage.setItem('tf.org', 'another-org');
+    sessionStorage.setItem('tf.org', 'another-org');
+  });
+  const popupPromise = page.waitForEvent('popup');
+  await link.click();
+  const popup = await popupPromise;
+  await popup.waitForLoadState();
+  await expect.poll(() => popup.evaluate(() => sessionStorage.getItem('tf.org'))).toBe('default');
+  await popup.close();
+  await page.getByRole('button', { name: 'Sign out' }).click();
 });

@@ -80,8 +80,11 @@ export class OperatorStore {
   async setPassword(email: string, password: string): Promise<OperatorInfo> {
     const row = await this.row(email);
     checkPassword(password);
-    await this.db.run('UPDATE platform_operators SET password_hash = ? WHERE id = ?', [await hashPassword(password), row.id]);
-    await this.db.run('DELETE FROM platform_operator_sessions WHERE operator_id = ?', [row.id]);
+    const hash = await hashPassword(password);
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE platform_operators SET password_hash = ? WHERE id = ?', [hash, row.id]);
+      await tx.run('DELETE FROM platform_operator_sessions WHERE operator_id = ?', [row.id]);
+    });
     return toOperator(row);
   }
 
@@ -94,14 +97,17 @@ export class OperatorStore {
     const token = randomBytes(32).toString('base64url');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + OPERATOR_SESSION_TTL_MS).toISOString();
-    await this.db.run('DELETE FROM platform_operator_sessions WHERE expires_at < ?', [now.toISOString()]);
-    await this.db.run('INSERT INTO platform_operator_sessions (id, operator_id, created_at, expires_at) VALUES (?, ?, ?, ?)', [
-      hashToken(token),
-      row.id,
-      now.toISOString(),
-      expiresAt,
-    ]);
-    await this.db.run('UPDATE platform_operators SET last_login_at = ? WHERE id = ?', [now.toISOString(), row.id]);
+    await this.db.transaction(async (tx) => {
+      const { changes } = await tx.run('UPDATE platform_operators SET last_login_at = ? WHERE id = ? AND password_hash = ?', [now.toISOString(), row.id, row.password_hash]);
+      if (!changes) throw new AppError(401, 'invalid_credentials', 'Invalid email or password');
+      await tx.run('DELETE FROM platform_operator_sessions WHERE expires_at < ?', [now.toISOString()]);
+      await tx.run('INSERT INTO platform_operator_sessions (id, operator_id, created_at, expires_at) VALUES (?, ?, ?, ?)', [
+        hashToken(token),
+        row.id,
+        now.toISOString(),
+        expiresAt,
+      ]);
+    });
     return { token, operator: toOperator({ ...row, last_login_at: now.toISOString() }), expiresAt };
   }
 

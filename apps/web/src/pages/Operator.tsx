@@ -30,7 +30,7 @@ const expired = (err: unknown) => err instanceof ApiError && err.status === 401;
 /** Address that opens an organization in a new tab. The default organization is the server's own address. */
 function openHref(org: OperatorOrganization, baseDomain: string | null): string {
   if (!org.isDefault) return organizationHref(org.slug, baseDomain);
-  return baseDomain ? `${location.protocol}//${baseDomain}${location.port ? `:${location.port}` : ''}/` : `/?org=${org.slug}`;
+  return baseDomain ? `${location.protocol}//${baseDomain}${location.port ? `:${location.port}` : ''}/?org=default` : `/?org=${org.slug}`;
 }
 
 /** Address to send a new organization's people: its subdomain, or the server's address with /org/<ID>. */
@@ -488,7 +488,7 @@ function Console({ operator }: { operator: OperatorInfo }) {
   });
   const signOut = useMutation({
     mutationFn: () => api.post('/api/operator/logout'),
-    onSettled: () => {
+    onSuccess: () => {
       qc.removeQueries({ queryKey: ORGANIZATIONS });
       qc.setQueryData(SESSION, null);
     },
