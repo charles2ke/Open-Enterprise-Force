@@ -78,7 +78,7 @@ describe('email tracking', () => {
     const stored = await links(msg.id);
     expect(stored.map((l) => l.url)).toEqual(['https://example.com/pricing?a=1&b=2', 'https://example.com/wiki/Foo_(bar)', 'https://example.com/pricing?a=1&b=2']);
     expect([...parsed.html!.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)].map((m) => [m[1], m[2]])).toEqual(
-      stored.map((l) => [`https://crm.example.com/api/t/c/${l.id}`, l.url.replace('&', '&amp;')]),
+      stored.map((l) => [`https://crm.example.com/api/t/c/${l.id}`, l.url.replaceAll('&', '&amp;')]),
     );
     expect(parsed.html).toContain('Hi Ann &lt;3,<br>\nprices: <a ');
     expect(parsed.html).toContain('</a>.<br>\n&nbsp;&nbsp;(docs: <a ');
