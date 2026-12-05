@@ -14,10 +14,7 @@ export function aiRoutes(app: FastifyInstance, s: Services): void {
   // Bounds LLM spend per user.
   const chats = new RateLimiter(30, 60_000);
 
-  app.get('/api/ai/status', async (req) => {
-    principalOf(req);
-    return s.agents.status();
-  });
+  app.get('/api/ai/status', async (req) => s.agents.status(principalOf(req)));
 
   app.get('/api/ai/tools', async (req) => {
     principalOf(req);

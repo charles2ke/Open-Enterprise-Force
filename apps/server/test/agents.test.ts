@@ -523,6 +523,19 @@ describe('Amazon Bedrock with AWS IAM credentials (mocked, e.g. in an AWS AI Fac
     });
   });
 
+  it('shows the model endpoint only to users who may manage agents', async () => {
+    expect(s.agents.status(await principal(s, 'admin'))).toMatchObject({ endpoint: 'bedrock-runtime.factory.example.internal:8443' });
+    const status = s.agents.status(maria);
+    expect(status).toEqual({
+      provider: 'anthropic',
+      model: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+      endpoint: null,
+      configured: true,
+      note: 'Agents call anthropic (us.anthropic.claude-sonnet-4-5-20250929-v1:0) with tool calling, authenticated with short-term Amazon Bedrock tokens from AWS credentials.',
+    });
+    expect(JSON.stringify(status)).not.toContain('factory.example.internal');
+  });
+
   it('sends the token as a bearer token to the OpenAI-compatible Bedrock API', async () => {
     const headers: Headers[] = [];
     const fetchImpl: typeof fetch = async (_input, init) => {
