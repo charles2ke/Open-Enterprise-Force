@@ -168,6 +168,7 @@ describe('organizations', () => {
     const invalid: [Record<string, string>, number][] = [
       [{ organization: 'umbrella', name: 'Umbrella', adminEmail: 'al@umbrella.test', adminPassword: 'short' }, 400],
       [{ organization: 'umbrella', name: 'Umbrella', adminEmail: 'not-an-email' }, 400],
+      [{ organization: 'umbrella', name: 'Umbrella', adminEmail: 'al@umbrella..test' }, 400],
       [{ organization: 'operator', name: 'Operators', adminEmail: 'al@umbrella.test' }, 400],
       [{ organization: 'initech', name: 'Initech again', adminEmail: 'al@umbrella.test' }, 409],
     ];

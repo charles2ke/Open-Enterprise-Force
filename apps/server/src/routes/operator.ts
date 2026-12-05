@@ -12,7 +12,8 @@ import * as schemas from './schemas.ts';
 
 export const OPERATOR_COOKIE = 'tf_operator';
 const COOKIE_PATH = '/api/operator';
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Domain labels exclude dots, so unlike /^[^\s@]+@[^\s@]+\.[^\s@]+$/ this can't backtrack polynomially.
+const EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 
 /**
  * API of the operator console (/operator in the web app), where operators list, create, suspend, resume and delete
@@ -99,7 +100,8 @@ export function operatorRoutes(app: FastifyInstance, platform: Platform): void {
     const operator = await signedIn(req);
     const body = parse(schemas.operatorCreateOrganization, req.body);
     const adminEmail = body.adminEmail.toLowerCase();
-    if (!EMAIL_RE.test(adminEmail)) throw badRequest("Enter the administrator's email address");
+    // Length first: createUser checks the address again with a pattern that is slow on long input.
+    if (adminEmail.length > 254 || !EMAIL_RE.test(adminEmail)) throw badRequest("Enter the administrator's email address");
     if (body.adminPassword && body.adminPassword.length < 8) throw badRequest('Password must be at least 8 characters');
     const adminPassword = body.adminPassword || randomBytes(12).toString('base64url');
     const { tenant } = await platform.createOrganization(

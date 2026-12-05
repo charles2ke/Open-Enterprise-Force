@@ -8,7 +8,8 @@ import { AppError, badRequest, conflict, newId, notFound, nowIso } from '../util
 /** Operator sessions end this long after signing in, however active they are. */
 export const OPERATOR_SESSION_TTL_MS = 12 * 3600 * 1000;
 export const OPERATOR_PASSWORD_MIN = 12;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Domain labels exclude dots, so the pattern can't backtrack polynomially.
+const EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 
 interface OperatorRow {
   id: string;
@@ -47,7 +48,7 @@ export class OperatorStore {
 
   async add(input: { email: string; name: string; password: string }): Promise<OperatorInfo> {
     const email = normalizeEmail(input.email);
-    if (!EMAIL_RE.test(email) || email.length > 254) throw badRequest('A valid email is required');
+    if (email.length > 254 || !EMAIL_RE.test(email)) throw badRequest('A valid email is required');
     const name = input.name.trim();
     if (!name || name.length > 80) throw badRequest('Name is required (max 80 characters)');
     checkPassword(input.password);
