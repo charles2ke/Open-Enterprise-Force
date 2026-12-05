@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import type { Services } from '../src/services.ts';
 import { createTestServices } from './helpers.ts';
@@ -77,6 +77,31 @@ describe('authentication', () => {
 });
 
 describe('request hardening', () => {
+  it('rate-limits AI status per user and allows requests again after the window', async () => {
+    const fresh = await buildApp(s);
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const status = (cookie?: string) => fresh.inject({ url: '/api/ai/status', headers: cookie ? { cookie } : {} });
+      expect((await status()).statusCode).toBe(401);
+      for (let i = 0; i < 120; i++) {
+        const res = await status(admin);
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toEqual(s.agents.status());
+      }
+      const limited = await status(admin);
+      expect(limited.statusCode).toBe(429);
+      expect(limited.json().error.code).toBe('rate_limited');
+      expect((await status(maria)).statusCode).toBe(200);
+      expect((await status()).statusCode).toBe(401);
+      vi.mocked(Date.now).mockReturnValue(now + 60_000);
+      expect((await status(admin)).statusCode).toBe(200);
+    } finally {
+      vi.restoreAllMocks();
+      await fresh.close();
+    }
+  });
+
   it('rejects state-changing requests that are not JSON, which blocks cross-site form posts', async () => {
     for (const type of ['application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data; boundary=x']) {
       const res = await app.inject({ method: 'POST', url: '/api/records/account', headers: { cookie: admin, 'content-type': type }, payload: 'name=x' });

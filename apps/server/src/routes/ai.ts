@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Services } from '../services.ts';
 import { AppError, RateLimiter } from '../util.ts';
-import { auth, intParam, params, parse, parsePatch, principalOf, query } from './http.ts';
+import { auth, intParam, params, parse, parsePatch, principalOf, query, tenantOf } from './http.ts';
 import * as schemas from './schemas.ts';
 
 const actionsQuery = z.object({
@@ -13,9 +13,11 @@ const actionsQuery = z.object({
 export function aiRoutes(app: FastifyInstance, s: Services): void {
   // Bounds LLM spend per user.
   const chats = new RateLimiter(30, 60_000);
+  const statuses = new RateLimiter(120, 60_000);
 
   app.get('/api/ai/status', async (req) => {
-    principalOf(req);
+    const a = auth(req);
+    if (!statuses.hit(`${tenantOf(req).id}:${a.user.id}`)) throw new AppError(429, 'rate_limited', 'Too many status requests. Please wait a minute.');
     return s.agents.status();
   });
 
