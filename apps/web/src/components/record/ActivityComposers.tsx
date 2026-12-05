@@ -343,7 +343,7 @@ export function CallComposer({ def, record }: { def: ObjectDef; record: CrmRecor
               </option>
             ))}
           </datalist>
-          {telephony?.twilio && (
+          {telephony?.provider && (
             <Button
               variant="primary"
               size="sm"
@@ -359,7 +359,7 @@ export function CallComposer({ def, record }: { def: ObjectDef; record: CrmRecor
         <ErrorBanner error={start.error} />
         {active ? (
           <CallProgress key={active.call.id} initial={active} ownPhone={telephony?.phone ?? null} onClose={() => setActive(null)} />
-        ) : telephony?.twilio && !telephony.ready ? (
+        ) : telephony?.provider && !telephony.ready ? (
           <p className="text-xs text-slate-500">
             {tx('composers.call.addPhone', {
               link: (
@@ -396,7 +396,7 @@ export function CallComposer({ def, record }: { def: ObjectDef; record: CrmRecor
         <input className="input" aria-label={t('record.activity.subject')} placeholder={t('composers.call.subjectPlaceholder')} maxLength={255} value={subject} onChange={(e) => setSubject(e.target.value)} />
         <textarea className="input min-h-16" aria-label={t('record.activity.notes')} placeholder={t('record.activity.whatHappenedPlaceholder')} value={notes} onChange={(e) => setNotes(e.target.value)} />
         <div className="flex justify-end">
-          <Button type="submit" size="sm" variant={telephony?.twilio ? 'secondary' : 'primary'} loading={log.isPending}>
+          <Button type="submit" size="sm" variant={telephony?.provider ? 'secondary' : 'primary'} loading={log.isPending}>
             {t('composers.call.log')}
           </Button>
         </div>

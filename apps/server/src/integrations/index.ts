@@ -1,4 +1,14 @@
-import type { AdminIntegrationStatus, CrmRecord, EmailDetails, IntegrationProvider, IntegrationStatus, MeetingDetails, SyncResult, TimelineItem } from '@titoforce/shared';
+import type {
+  AdminIntegrationStatus,
+  CrmRecord,
+  EmailDetails,
+  FileStorageBackend,
+  IntegrationProvider,
+  IntegrationStatus,
+  MeetingDetails,
+  SyncResult,
+  TimelineItem,
+} from '@titoforce/shared';
 import type { IntegrationsConfig } from '../config.ts';
 import { type Db, parseJson } from '../db/database.ts';
 import { backfillContactPoints } from '../platform/contact-points.ts';
@@ -15,6 +25,7 @@ import { attendeeList, CalendarService } from './calendar.ts';
 import { SecretBox } from './crypto.ts';
 import { defaultImapFactory, defaultTransportFactory, MailService } from './mail.ts';
 import { errorMessage, ReconnectRequired, redirectUri } from './oauth.ts';
+import { emailTrackingEnabled } from './org-settings.ts';
 import { TelephonyService, toCallDetails } from './telephony.ts';
 import type { ImapFactory, TransportFactory } from './types.ts';
 
@@ -30,6 +41,8 @@ export interface IntegrationDeps {
   notifications: NotificationService;
   jobs: JobQueue;
   events: EventBus;
+  /** The organization (object storage keys are kept apart per organization). */
+  tenantId: string;
 }
 
 export interface IntegrationOptions {
@@ -116,16 +129,20 @@ export class IntegrationService {
       if (channel.mode === 'account') email = { mode: 'account', accountId: channel.account.id, from: channel.account.address };
       else if (channel.mode === 'relay') email = { mode: 'relay', accountId: null, from: this.cfg.emailFrom };
     }
-    const twilio = this.cfg.twilio;
+    const provider = this.cfg.telephonyProvider;
+    const number = provider === 'telnyx' ? this.cfg.telnyx?.number : provider === 'twilio' ? this.cfg.twilio?.number : null;
     return {
       email,
       oauth: { google: !!this.cfg.google, microsoft: !!this.cfg.microsoft },
       telephony: {
-        twilio: !!twilio,
+        provider,
         phone: user?.phone ?? null,
-        ready: !!twilio && !!user?.phone && !!this.telephony.e164(user.phone),
-        number: twilio?.number ?? null,
+        ready: !!provider && !!user?.phone && !!this.telephony.e164(user.phone),
+        number: number ?? null,
+        sms: !!provider && this.cfg.sms,
       },
+      emailTracking: await emailTrackingEnabled(this.db),
+      inboxes: [],
       calendarFeed: { enabled: userId ? await this.calendar.feedEnabled(userId) : false },
       syncIntervalMinutes: this.cfg.syncIntervalMinutes,
       attachmentMaxBytes: this.cfg.attachmentMaxBytes,
@@ -138,18 +155,39 @@ export class IntegrationService {
       `SELECT provider, COUNT(*) AS total, SUM(CASE WHEN status = 'error' OR last_error IS NOT NULL THEN 1 ELSE 0 END) AS failing
        FROM connected_accounts GROUP BY provider ORDER BY provider`,
     );
-    const twilio = this.cfg.twilio;
+    const stored = await this.db.all<{ storage: string; n: number }>('SELECT storage, COUNT(*) AS n FROM attachments GROUP BY storage');
+    const files = (backend: FileStorageBackend) => Number(stored.find((r) => r.storage === backend)?.n ?? 0);
+    const storage = this.cfg.fileStorage;
+    const { twilio, telnyx } = this.cfg;
+    const hook = (path: string) => `${this.cfg.publicUrl}/api/telephony/${path}`;
     return {
       publicUrl: this.cfg.publicUrl,
       secretKey: this.secrets.configured,
       smtpRelay: { configured: !!(this.cfg.smtpUrl && this.cfg.emailFrom), from: this.cfg.emailFrom },
       google: !!this.cfg.google,
       microsoft: !!this.cfg.microsoft,
+      telephonyProvider: this.cfg.telephonyProvider,
       twilio: {
         configured: !!twilio,
         number: twilio?.number ?? null,
-        inboundWebhook: this.telephony.webhookUrl('voice'),
-        statusWebhook: this.telephony.webhookUrl('status'),
+        inboundWebhook: hook('twilio/voice'),
+        statusWebhook: hook('twilio/status'),
+        smsWebhook: hook('twilio/sms'),
+      },
+      telnyx: {
+        configured: !!telnyx,
+        number: telnyx?.number ?? null,
+        voiceWebhook: hook('telnyx/voice'),
+        statusWebhook: hook('telnyx/status'),
+        smsWebhook: hook('telnyx/sms'),
+      },
+      sms: !!this.cfg.telephonyProvider && this.cfg.sms,
+      emailTracking: await emailTrackingEnabled(this.db),
+      fileStorage: {
+        backend: storage.backend,
+        bucket: storage.backend === 's3' ? storage.bucket : null,
+        endpoint: storage.backend === 's3' ? storage.endpoint : null,
+        files: { database: files('database'), s3: files('s3') },
       },
       oauthRedirects: { google: redirectUri(this.cfg, 'google'), microsoft: redirectUri(this.cfg, 'microsoft') },
       syncIntervalMinutes: this.cfg.syncIntervalMinutes,

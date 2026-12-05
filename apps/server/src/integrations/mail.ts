@@ -231,7 +231,7 @@ export class MailService {
           },
         },
       );
-      return { activityId: activity.id, status: channel.mode === 'log' ? 'logged' : 'sent', via: channel.mode, from: fromAddress };
+      return { activityId: activity.id, status: channel.mode === 'log' ? 'logged' : 'sent', via: channel.mode, from: fromAddress, tracked: false };
     } catch (err) {
       if (channel.mode === 'log') throw err;
       // The message left already: remember it so mailbox sync does not log it later as a new email.

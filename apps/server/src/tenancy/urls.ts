@@ -40,6 +40,15 @@ export function organizationConfig(config: Config, tenant: Pick<Tenant, 'id' | '
     ...config,
     databaseUrl,
     publicUrl: config.publicUrl ? at(config.publicUrl) : null,
-    integrations: { ...config.integrations, publicUrl: at(config.integrations.publicUrl), smtpUrl: null, emailFrom: null, twilio: null },
+    integrations: {
+      ...config.integrations,
+      publicUrl: at(config.integrations.publicUrl),
+      smtpUrl: null,
+      emailFrom: null,
+      // The operator's phone numbers serve the default organization only.
+      twilio: null,
+      telnyx: null,
+      telephonyProvider: null,
+    },
   };
 }

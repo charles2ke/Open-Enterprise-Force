@@ -580,7 +580,7 @@ export function PhoneCard() {
           <input id="my-phone" className="input" type="tel" autoComplete="tel" maxLength={40} value={phone} onChange={(e) => setPhone(e.target.value)} />
         </FormField>
         <p className="text-xs text-slate-500">
-          {telephony?.twilio
+          {telephony?.provider
             ? telephony.number !== null
               ? t('integrationSettings.phone.twilio', { number: telephony.number })
               : t('integrationSettings.phone.twilioNoNumber')
