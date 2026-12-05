@@ -478,6 +478,7 @@ describe('Amazon Bedrock with AWS IAM credentials (mocked, e.g. in an AWS AI Fac
     [{ TITO_AI_PROVIDER: 'anthropic', AWS_ENDPOINT_URL_BEDROCK_RUNTIME: factory }, 'anthropic', `${factory}/anthropic/v1`],
     [{ TITO_AI_PROVIDER: 'anthropic', ANTHROPIC_BASE_URL: 'https://models.factory.example.internal/anthropic/v1/' }, 'anthropic', 'https://models.factory.example.internal/anthropic/v1'],
     [{ TITO_AI_PROVIDER: 'ergo', AWS_ENDPOINT_URL_BEDROCK_RUNTIME: factory }, 'ergo', `${factory}/openai/v1`],
+    [{ TITO_AI_PROVIDER: 'ergo', OPENAI_BASE_URL: 'https://models.factory.example.internal/v1/' }, 'ergo', 'https://models.factory.example.internal/v1'],
   ])('defaults to Amazon Bedrock in the AWS Region or at the configured endpoint: %o', (env: Record<string, string>, provider, baseUrl) => {
     expect(resolveAiConfig({ TITO_AI_AUTH: 'aws-iam', ...env })).toMatchObject({ provider, apiKey: null, baseUrl, awsIam: { region: env.AWS_REGION ?? 'us-west-2' } });
   });

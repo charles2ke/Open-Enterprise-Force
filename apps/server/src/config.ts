@@ -138,7 +138,7 @@ export function resolveAiConfig(env: NodeJS.ProcessEnv): AiConfig {
       return {
         provider: 'ergo',
         apiKey: null,
-        baseUrl: bedrockBaseUrl(env),
+        baseUrl: env.OPENAI_BASE_URL?.trim().replace(/\/+$/, '') || bedrockBaseUrl(env),
         model: env.TITO_AI_MODEL || DEFAULT_MODELS.ergo,
         maxTokens: tuning.maxTokens ?? ERGO_MAX_TOKENS,
         reasoningEffort: tuning.reasoningEffort,
