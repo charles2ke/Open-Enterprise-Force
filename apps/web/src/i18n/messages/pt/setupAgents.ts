@@ -62,6 +62,7 @@ export default {
     offline: 'Mecanismo de regras offline',
     provider: 'Provedor',
     model: 'Modelo',
+    endpoint: 'Ponto de extremidade',
     offlineNote:
       'Os agentes também funcionam offline: o próprio mecanismo de regras planeja as chamadas de ferramentas (as instruções do agente não são usadas), com as mesmas ferramentas, permissões e regras de aprovação. Assim, você pode testar tudo sem uma chave de API.',
   },

@@ -1,4 +1,4 @@
-import { type LlmProvider, type LlmRequest, type LlmResponse, type ProviderOptions, outputLimitError, parseArgs, postJson } from './types.ts';
+import { apiKeyFor, type LlmProvider, type LlmRequest, type LlmResponse, type ProviderOptions, outputLimitError, parseArgs, postJson } from './types.ts';
 
 interface OpenAiToolCall {
   id: string;
@@ -41,7 +41,8 @@ export class OpenAiProvider implements LlmProvider {
     // max_completion_tokens covers reasoning and answer together; reasoning models reject the older max_tokens.
     if (this.opts.maxTokens) body.max_completion_tokens = this.opts.maxTokens;
     if (this.opts.reasoningEffort) body.reasoning_effort = this.opts.reasoningEffort;
-    const headers: Record<string, string> = this.opts.apiKey ? { authorization: `Bearer ${this.opts.apiKey}` } : {};
+    const apiKey = await apiKeyFor(this.opts);
+    const headers: Record<string, string> = apiKey ? { authorization: `Bearer ${apiKey}` } : {};
     const data = (await postJson(this.opts, `${this.opts.baseUrl}/chat/completions`, headers, body, this.label)) as {
       choices?: { finish_reason?: string | null; message?: { content?: string | null; tool_calls?: OpenAiToolCall[] } }[];
     };

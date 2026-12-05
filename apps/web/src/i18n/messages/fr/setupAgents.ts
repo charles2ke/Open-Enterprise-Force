@@ -62,6 +62,7 @@ export default {
     offline: 'Moteur de règles hors ligne',
     provider: 'Fournisseur',
     model: 'Modèle',
+    endpoint: 'Point de terminaison',
     offlineNote:
       'Les agents fonctionnent aussi hors ligne : le moteur de règles planifie lui-même les appels d’outils (les instructions des agents ne sont pas utilisées), avec les mêmes outils, autorisations et règles d’approbation. Vous pouvez donc tout essayer sans clé d’API.',
   },

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BedrockTokenSource } from '../src/ai/providers/bedrock-auth.ts';
 import * as rulesBrain from '../src/ai/rules-brain.ts';
 import { createProvider } from '../src/ai/runtime.ts';
 import { TOOLS } from '../src/ai/tools.ts';
@@ -395,7 +396,7 @@ describe('AWS Ergo provider (mocked Amazon Bedrock API)', () => {
     const run = await chat('Which objects are there?');
     expect(run).toMatchObject({ status: 'completed', output: 'Here are the objects.', provider: 'ergo', model: 'global.amazon.ergo-1.0' });
     expect(run.steps.find((step) => step.tool === 'list_objects')).toMatchObject({ status: 'ok' });
-    expect(s.agents.status()).toMatchObject({ provider: 'ergo', model: 'global.amazon.ergo-1.0', configured: true });
+    expect(s.agents.status()).toMatchObject({ provider: 'ergo', model: 'global.amazon.ergo-1.0', endpoint: 'bedrock-runtime.eu-central-1.amazonaws.com', configured: true });
     expect(requests).toHaveLength(2);
     for (const req of requests) {
       expect(req.url).toBe('https://bedrock-runtime.eu-central-1.amazonaws.com/openai/v1/chat/completions');
@@ -429,5 +430,146 @@ describe('AWS Ergo provider (mocked Amazon Bedrock API)', () => {
     const provider = createProvider(resolveAiConfig({ ANTHROPIC_API_KEY: 'sk-ant-test', TITO_AI_MAX_TOKENS: '4096' }), fetchImpl)!;
     await expect(provider.complete({ system: 'You are a test.', messages: [{ role: 'user', content: 'Hello' }], tools: [] })).rejects.toThrow('output token limit (4096 tokens)');
     expect(bodies).toMatchObject([{ max_tokens: 4096 }]);
+  });
+});
+
+describe('Amazon Bedrock with AWS IAM credentials (mocked, e.g. in an AWS AI Factory)', () => {
+  const factory = 'https://bedrock-runtime.factory.example.internal:8443';
+  const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  /** The presigned URL a short-term Bedrock token wraps. */
+  const unwrap = (token: string | null) => {
+    expect(token).toMatch(/^bedrock-api-key-/);
+    return decodeURIComponent(Buffer.from(token!.slice('bedrock-api-key-'.length), 'base64').toString('utf8'));
+  };
+  let issued = 0;
+  const credentials = async () => ({ accessKeyId: `AKIDFAKE${++issued}`, secretAccessKey: 'fake-secret', sessionToken: 'fake-session' });
+  let requests: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    requests.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+    return json({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Hello from the factory.' }] });
+  };
+
+  let s: Services;
+  let maria: Principal;
+  beforeAll(async () => {
+    s = await createTestServices({
+      fetchImpl: fakeFetch,
+      awsCredentials: credentials,
+      env: {
+        TITO_AI_PROVIDER: 'anthropic',
+        TITO_AI_AUTH: 'aws-iam',
+        TITO_AI_MODEL: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+        AWS_REGION: 'eu-central-1',
+        AWS_ENDPOINT_URL_BEDROCK_RUNTIME: factory,
+        // Never used with IAM credentials.
+        ANTHROPIC_API_KEY: 'sk-ant-unused',
+      },
+    });
+    maria = await principal(s, 'maria');
+  });
+  afterAll(() => s?.close());
+  beforeEach(() => {
+    requests = [];
+  });
+
+  it.each([
+    [{ TITO_AI_PROVIDER: 'anthropic', AWS_REGION: 'eu-central-1' }, 'anthropic', 'https://bedrock-runtime.eu-central-1.amazonaws.com/anthropic/v1'],
+    [{ TITO_AI_PROVIDER: 'openai', AWS_ENDPOINT_URL_BEDROCK_RUNTIME: `${factory}/` }, 'openai', `${factory}/openai/v1`],
+    [{ TITO_AI_PROVIDER: 'anthropic', AWS_ENDPOINT_URL_BEDROCK_RUNTIME: factory }, 'anthropic', `${factory}/anthropic/v1`],
+    [{ TITO_AI_PROVIDER: 'anthropic', ANTHROPIC_BASE_URL: 'https://models.factory.example.internal/anthropic/v1/' }, 'anthropic', 'https://models.factory.example.internal/anthropic/v1'],
+    [{ TITO_AI_PROVIDER: 'ergo', AWS_ENDPOINT_URL_BEDROCK_RUNTIME: factory }, 'ergo', `${factory}/openai/v1`],
+    [{ TITO_AI_PROVIDER: 'ergo', OPENAI_BASE_URL: 'https://models.factory.example.internal/v1/' }, 'ergo', 'https://models.factory.example.internal/v1'],
+  ])('defaults to Amazon Bedrock in the AWS Region or at the configured endpoint: %o', (env: Record<string, string>, provider, baseUrl) => {
+    expect(resolveAiConfig({ TITO_AI_AUTH: 'aws-iam', ...env })).toMatchObject({ provider, apiKey: null, baseUrl, awsIam: { region: env.AWS_REGION ?? 'us-west-2' } });
+  });
+
+  it('is only used with an explicitly chosen provider, and leaves key authentication unchanged', () => {
+    expect(() => resolveAiConfig({ TITO_AI_AUTH: 'aws-iam', OPENAI_API_KEY: 'sk-test' })).toThrow('TITO_AI_AUTH=aws-iam needs TITO_AI_PROVIDER');
+    expect(() => resolveAiConfig({ TITO_AI_AUTH: 'sigv4', OPENAI_API_KEY: 'sk-test' })).toThrow('TITO_AI_AUTH must be key or aws-iam');
+    expect(() => resolveAiConfig({ TITO_AI_AUTH: 'aws-iam', TITO_AI_PROVIDER: 'anthropic', AWS_REGION: 'evil.example/' })).toThrow('AWS_REGION');
+    expect(resolveAiConfig({ TITO_AI_AUTH: 'aws-iam', TITO_AI_PROVIDER: 'offline' }).provider).toBe('offline');
+    expect(resolveAiConfig({ TITO_AI_AUTH: 'key', ANTHROPIC_API_KEY: 'sk-ant-test' })).toEqual({
+      provider: 'anthropic',
+      apiKey: 'sk-ant-test',
+      baseUrl: 'https://api.anthropic.com/v1',
+      model: 'claude-sonnet-4-5',
+      maxTokens: null,
+      reasoningEffort: null,
+    });
+  });
+
+  it('runs agents on Claude through the Bedrock Messages API with a token signed by the AWS credentials', async () => {
+    const { runId } = await s.agents.startChat(maria, { agentId: 'agt_copilot', message: 'Hello' });
+    await s.jobs.drain();
+    expect(await s.agents.getRun(maria, runId)).toMatchObject({ status: 'completed', output: 'Hello from the factory.', provider: 'anthropic' });
+    expect(requests).toHaveLength(1);
+    const [req] = requests;
+    expect(req!.url).toBe(`${factory}/anthropic/v1/messages`);
+    expect(req!.headers.get('anthropic-version')).toBe('2023-06-01');
+    expect(req!.headers.get('authorization')).toBeNull();
+    expect(req!.body).toMatchObject({ model: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' });
+    const presigned = unwrap(req!.headers.get('x-api-key'));
+    expect(presigned).toMatch(/^bedrock\.amazonaws\.com\/\?Action=CallWithBearerToken&/);
+    expect(presigned).toMatch(/X-Amz-Credential=AKIDFAKE\d+\/\d{8}\/eu-central-1\/bedrock\/aws4_request/);
+    expect(presigned).toContain('X-Amz-Expires=3600');
+    expect(presigned).toContain('X-Amz-Security-Token=fake-session');
+    expect(presigned).not.toContain('fake-secret');
+    expect(s.agents.status()).toEqual({
+      provider: 'anthropic',
+      model: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+      endpoint: 'bedrock-runtime.factory.example.internal:8443',
+      configured: true,
+      note: 'Agents call anthropic (us.anthropic.claude-sonnet-4-5-20250929-v1:0) at bedrock-runtime.factory.example.internal:8443 with tool calling, authenticated with short-term Amazon Bedrock tokens from AWS credentials.',
+    });
+  });
+
+  it('sends the token as a bearer token to the OpenAI-compatible Bedrock API', async () => {
+    const headers: Headers[] = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      headers.push(new Headers(init?.headers));
+      return json({ choices: [{ message: { content: 'Hi' }, finish_reason: 'stop' }] });
+    };
+    const config = resolveAiConfig({ TITO_AI_AUTH: 'aws-iam', TITO_AI_PROVIDER: 'openai', TITO_AI_MODEL: 'openai.gpt-oss-120b-1:0', OPENAI_API_KEY: 'sk-unused' });
+    const provider = createProvider(config, fetchImpl, credentials)!;
+    await provider.complete({ system: 'You are a test.', messages: [{ role: 'user', content: 'Hello' }], tools: [] });
+    const auth = headers[0]!.get('authorization')!;
+    const [scheme, token] = auth.split(' ');
+    expect(scheme).toBe('Bearer');
+    expect(unwrap(token!)).toMatch(/X-Amz-Credential=AKIDFAKE\d+\/\d{8}\/us-west-2\/bedrock\//);
+  });
+
+  it('reuses a token until shortly before it or its credentials expire, then signs a new one', async () => {
+    let now = Date.parse('2026-12-04T12:00:00Z');
+    let calls = 0;
+    let expiration: Date | undefined;
+    const source = new BedrockTokenSource({
+      region: 'us-west-2',
+      now: () => now,
+      credentials: async () => ({ accessKeyId: `AKIDROTATE${++calls}`, secretAccessKey: 'fake-secret', expiration }),
+    });
+    const keyOf = async () => /X-Amz-Credential=(AKIDROTATE\d+)/.exec(unwrap(await source.token()))![1];
+
+    // Concurrent calls share one signing.
+    expect(await Promise.all([keyOf(), keyOf(), keyOf()])).toEqual(['AKIDROTATE1', 'AKIDROTATE1', 'AKIDROTATE1']);
+    now += 54 * 60_000;
+    expect(await keyOf()).toBe('AKIDROTATE1');
+    // Tokens last an hour and are replaced 5 minutes early.
+    now += 2 * 60_000;
+    expect(await keyOf()).toBe('AKIDROTATE2');
+    expect(calls).toBe(2);
+
+    // Credentials expiring sooner than the token cut its reuse short.
+    now += 60 * 60_000;
+    expiration = new Date(now + 15 * 60_000);
+    expect(await keyOf()).toBe('AKIDROTATE3');
+    now += 9 * 60_000;
+    expect(await keyOf()).toBe('AKIDROTATE3');
+    now += 2 * 60_000;
+    expect(await keyOf()).toBe('AKIDROTATE4');
+  });
+
+  it('fails the run with a clear error when no AWS credentials are found', async () => {
+    const source = new BedrockTokenSource({ region: 'us-west-2', credentials: () => Promise.reject(new Error('Could not load credentials from any providers')) });
+    await expect(source.token()).rejects.toThrow('No AWS credentials for Amazon Bedrock (TITO_AI_AUTH=aws-iam): Could not load credentials from any providers');
   });
 });

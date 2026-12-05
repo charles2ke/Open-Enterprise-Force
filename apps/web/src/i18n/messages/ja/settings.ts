@@ -68,6 +68,7 @@ export default {
     offline: 'オフラインモード',
     openai: 'OpenAI 互換',
     rulesEngine: '組み込みのルールエンジン',
+    endpoint: 'モデルの呼び出し先: {host}',
     configuredBy: 'プロバイダーは、管理者がサーバーの環境変数で設定します。',
   },
 

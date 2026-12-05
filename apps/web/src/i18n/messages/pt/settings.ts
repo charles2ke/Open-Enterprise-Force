@@ -71,6 +71,7 @@ export default {
     offline: 'Modo offline',
     openai: 'Compatível com OpenAI',
     rulesEngine: 'Mecanismo de regras integrado',
+    endpoint: 'As chamadas ao modelo vão para {host}.',
     configuredBy: 'O provedor é configurado por um administrador por meio de variáveis de ambiente do servidor.',
   },
 

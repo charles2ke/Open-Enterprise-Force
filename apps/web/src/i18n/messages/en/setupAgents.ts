@@ -74,6 +74,8 @@ export default {
     provider: 'Provider',
     /** The AI model, e.g. gpt-4o. */
     model: 'Model',
+    /** Host name of the API that model calls go to, e.g. bedrock-runtime.us-west-2.amazonaws.com. */
+    endpoint: 'Endpoint',
     offlineNote:
       'Agents still work offline: the rules engine plans tool calls itself (agent instructions are not used) with the same tools, permissions and approval rules, so you can try everything without an API key.',
   },

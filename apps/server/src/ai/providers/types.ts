@@ -34,6 +34,8 @@ export interface LlmProvider {
 
 export interface ProviderOptions {
   apiKey: string | null;
+  /** Supplies a fresh key for each call instead of `apiKey`, e.g. short-term Amazon Bedrock tokens from AWS credentials. */
+  apiKeyProvider?: () => Promise<string>;
   baseUrl: string;
   model: string;
   /** Output token limit of each call, reasoning included; unset leaves the provider's default. */
@@ -42,6 +44,11 @@ export interface ProviderOptions {
   reasoningEffort?: string | null;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+}
+
+/** The key to send with the next call. */
+export async function apiKeyFor(opts: ProviderOptions): Promise<string | null> {
+  return opts.apiKeyProvider ? opts.apiKeyProvider() : opts.apiKey;
 }
 
 /**

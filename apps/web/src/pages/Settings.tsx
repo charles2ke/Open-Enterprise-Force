@@ -458,6 +458,7 @@ function AiCard() {
             </span>
             {ai.data.model && <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{ai.data.model}</code>}
           </div>
+          {ai.data.endpoint && <p className="text-sm break-all text-slate-600">{t('settings.ai.endpoint', { host: ai.data.endpoint })}</p>}
           <p className="text-sm text-slate-600">{ai.data.note}</p>
           <p className="text-xs text-slate-400">{t('settings.ai.configuredBy')}</p>
         </div>

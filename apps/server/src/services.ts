@@ -1,3 +1,4 @@
+import type { AwsCredentialsProvider } from './ai/providers/bedrock-auth.ts';
 import { AgentService } from './ai/runtime.ts';
 import { AnalyticsService } from './analytics/reports.ts';
 import { ActionExecutor } from './automation/actions.ts';
@@ -69,6 +70,8 @@ export interface Services {
 export interface ServiceOptions {
   /** Used for LLM, webhook, single sign-on and integration API calls (tests inject fakes). */
   fetchImpl?: typeof fetch;
+  /** AWS credentials for TITO_AI_AUTH=aws-iam instead of the default credential chain (tests inject fakes). */
+  awsCredentials?: AwsCredentialsProvider;
   jobConcurrency?: number;
   /** SMTP and IMAP clients (tests inject fakes). */
   mailTransport?: TransportFactory;
@@ -146,7 +149,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   // Registers itself on the event bus.
   new OperationsSync(metadata, records, automations, events);
   const forms = new FormsService(metadata, records);
-  const agents = new AgentService(db, { records, metadata, users, approvals, notifications, sales, analytics }, jobs, config.ai, opts.fetchImpl);
+  const agents = new AgentService(db, { records, metadata, users, approvals, notifications, sales, analytics }, jobs, config.ai, opts.fetchImpl, opts.awsCredentials);
   executor.launchAgent = (args) => agents.launchForRecord(args);
   automations.agentIds = () => agents.ids();
   const integrations = new IntegrationService(
