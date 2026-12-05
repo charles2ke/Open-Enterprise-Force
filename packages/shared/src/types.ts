@@ -707,6 +707,8 @@ export interface ConnectedAccountDTO {
   lastSyncAt: string | null;
   lastError: string | null;
   createdAt: string;
+  /** The shared inbox this mailbox is (its settings are changed in Setup, and it can't be disconnected meanwhile). */
+  inbox: { id: string; name: string } | null;
 }
 
 export interface MailSyncStats {
@@ -938,14 +940,18 @@ export interface EmailTemplateDTO {
 
 export interface EmailTemplateInput {
   name: string;
+  /** Omitted when updating: unchanged. */
   object?: string | null;
   subject: string;
   body: string;
-  /** Create an organization template (needs Setup access). */
+  /** Create an organization template (needs Setup access). Cannot change later. */
   shared?: boolean;
 }
 
-/** A template filled in for a record: {{ record.* }}, {{ owner.* }}, {{ user.* }} and {{ recipient.* }} are replaced. */
+/**
+ * A template filled in for a record: {{ record.* }}, {{ related.<lookup field>.* }}, {{ owner.* }}, {{ user.* }} and
+ * {{ recipient.* }} are replaced (fields the user cannot see stay empty).
+ */
 export interface RenderedEmailTemplate {
   subject: string;
   body: string;
@@ -965,8 +971,8 @@ export interface SharedInboxDTO extends SharedInboxRef {
   status: 'active' | 'error';
   lastSyncAt: string | null;
   lastError: string | null;
-  /** Mail is synced as the owner, who also owns the leads or cases created for unknown senders. */
-  owner: { id: string; name: string };
+  /** Mail is synced as the owner, who also owns the leads or cases created for unknown senders (not while deactivated). */
+  owner: { id: string; name: string; active: boolean };
   /** Senders matching no record become a lead or a case. */
   unmatched: 'lead' | 'case';
   members: { id: string; name: string }[];
@@ -1006,7 +1012,8 @@ export interface InboxConversationDTO {
 
 export interface InboxMessageDTO {
   id: string;
-  activityId: string | null;
+  /** The email activity (deleted emails leave the conversation). */
+  activityId: string;
   direction: 'inbound' | 'outbound';
   from: string;
   fromName: string | null;
@@ -1020,6 +1027,8 @@ export interface InboxMessageDTO {
 
 export interface InboxConversationDetail extends InboxConversationDTO {
   messages: InboxMessageDTO[];
+  /** Who the conversation can be assigned to: the inbox's owner and members who are active. */
+  assignees: { id: string; name: string }[];
 }
 
 export interface ConversationUpdate {
@@ -1033,6 +1042,20 @@ export interface ConversationQuery {
   status?: ConversationStatus;
   /** me: assigned to the current user; none: unassigned. */
   assignee?: 'me' | 'none' | 'any';
+  /** The next page: conversations whose last message is older than this (100 per page, newest first). */
+  before?: string;
+  /** With `before`: the id of the last conversation listed, so that those with the same time are not skipped. */
+  beforeId?: string;
+}
+
+/** Answers the customer from the inbox's address (the reply goes to the sender of the latest message from outside). */
+export interface InboxReplyRequest {
+  body: string;
+  cc?: string[];
+  attachmentIds?: string[];
+  track?: boolean;
+  /** Also marks the conversation done. */
+  done?: boolean;
 }
 
 export interface ImapAccountRequest {

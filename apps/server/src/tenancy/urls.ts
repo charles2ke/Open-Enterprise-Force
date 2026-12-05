@@ -30,8 +30,8 @@ export function organizationBaseUrl(serverUrl: string, tenant: Pick<Tenant, 'id'
 
 /**
  * The configuration an organization's services run with: its own addresses and database. The SMTP relay and the
- * Twilio number belong to the server's operator, so only the default organization uses them; other organizations
- * (including sandboxes) send email through the mailboxes their users connect.
+ * phone numbers (Twilio, Telnyx) belong to the server's operator, so only the default organization uses them; other
+ * organizations (including sandboxes) send email through the mailboxes their users connect.
  */
 export function organizationConfig(config: Config, tenant: Pick<Tenant, 'id' | 'slug'>, databaseUrl: string): Config {
   if (tenant.id === DEFAULT_TENANT_ID) return { ...config, databaseUrl };

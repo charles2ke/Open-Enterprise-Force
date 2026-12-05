@@ -587,6 +587,7 @@ const MIGRATIONS: Migration[] = [
       // Where a file's content is kept: the attachment_contents table, or an object storage key.
       `ALTER TABLE attachments ADD COLUMN storage TEXT NOT NULL DEFAULT 'database'`,
       `ALTER TABLE attachments ADD COLUMN storage_key TEXT`,
+      `CREATE INDEX idx_attachments_storage_key ON attachments (storage_key)`,
     ],
   },
 ];

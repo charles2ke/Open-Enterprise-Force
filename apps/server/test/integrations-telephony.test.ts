@@ -296,7 +296,7 @@ describe('without Twilio', () => {
       const client = await signIn(plainApp, 'james');
       const contact = (await plain.records.create(await principal(plain, 'james'), 'contact', { last_name: 'Customer' })).id;
       expect((await client('GET', '/api/integrations/status')).json().telephony).toMatchObject({ provider: null, ready: false, number: null, sms: false });
-      expect(errorOf(await client('POST', '/api/calls', { recordId: contact, phone: ANN_PHONE }))).toEqual([400, 'Calling is not set up: an administrator has to configure Twilio.']);
+      expect(errorOf(await client('POST', '/api/calls', { recordId: contact, phone: ANN_PHONE }))).toEqual([400, 'Calling is not set up: an administrator has to configure Twilio or Telnyx.']);
       expect((await client('POST', '/api/calls/log', { recordId: contact, direction: 'outbound' })).statusCode).toBe(201);
       expect((await twilioPost(plainApp, '/api/telephony/twilio/voice', { CallSid: 'CA1', From: ANN_PHONE })).statusCode).toBe(404);
     } finally {

@@ -262,11 +262,18 @@ export function resolveFileStorage(env: NodeJS.ProcessEnv): FileStorageConfig {
     endpoint = `${url.origin}${url.pathname}`.replace(/\/+$/, '');
   }
   const pathStyle = (env.TITO_S3_FORCE_PATH_STYLE ?? '').trim().toLowerCase();
+  if (pathStyle && pathStyle !== 'true' && pathStyle !== 'false') {
+    throw new Error(`TITO_S3_FORCE_PATH_STYLE must be true or false: ${env.TITO_S3_FORCE_PATH_STYLE}`);
+  }
   const prefix = (env.TITO_S3_PREFIX ?? '').trim().replace(/^\/+|\/+$/g, '');
   if (prefix && !/^[A-Za-z0-9!_.*'()/-]+$/.test(prefix)) throw new Error(`TITO_S3_PREFIX may only use letters, digits and !_.*'()/-: ${prefix}`);
+  // URLs drop "." and ".." path segments, so keys containing them could not be addressed.
+  if (prefix.split('/').some((s) => s === '.' || s === '..')) throw new Error(`TITO_S3_PREFIX cannot contain . or .. segments: ${prefix}`);
   const accessKeyId = env.TITO_S3_ACCESS_KEY_ID?.trim();
   const secretAccessKey = env.TITO_S3_SECRET_ACCESS_KEY?.trim();
+  const sessionToken = env.TITO_S3_SESSION_TOKEN?.trim();
   if (!!accessKeyId !== !!secretAccessKey) throw new Error('Set both TITO_S3_ACCESS_KEY_ID and TITO_S3_SECRET_ACCESS_KEY, or neither');
+  if (sessionToken && !accessKeyId) throw new Error('TITO_S3_SESSION_TOKEN needs TITO_S3_ACCESS_KEY_ID and TITO_S3_SECRET_ACCESS_KEY');
   return {
     backend: 's3',
     bucket,
@@ -275,7 +282,7 @@ export function resolveFileStorage(env: NodeJS.ProcessEnv): FileStorageConfig {
     // Buckets of S3-compatible servers are usually addressed in the path.
     forcePathStyle: pathStyle ? pathStyle === 'true' : !!endpoint,
     prefix: prefix ? `${prefix}/` : '',
-    credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : null,
+    credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) } : null,
   };
 }
 
