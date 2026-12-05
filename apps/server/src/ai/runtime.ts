@@ -144,7 +144,8 @@ export class AgentService {
     this.provider = createProvider(config, fetchImpl, awsCredentials);
   }
 
-  status(): AiStatus {
+  /** The model endpoint is infrastructure detail, so it is only shown to principals who may manage agents (and in server logs, without a principal). */
+  status(principal?: Principal): AiStatus {
     if (!this.provider) {
       return {
         provider: 'offline',
@@ -154,14 +155,14 @@ export class AgentService {
         note: 'No LLM provider is configured, so agents run on the built-in rules engine. It understands a fixed set of CRM commands (find, count, summarize, qualify, triage, create, update, log). Set OPENAI_API_KEY or ANTHROPIC_API_KEY, or TITO_AI_PROVIDER=ergo with AWS_BEARER_TOKEN_BEDROCK, to use an LLM.',
       };
     }
-    const endpoint = endpointHost(this.config.baseUrl);
+    const endpoint = !principal || canManageAgents(principal) ? endpointHost(this.config.baseUrl) : null;
     const auth = this.config.awsIam ? ', authenticated with short-term Amazon Bedrock tokens from AWS credentials' : '';
     return {
       provider: this.provider.name,
       model: this.provider.model,
       endpoint,
       configured: true,
-      note: `Agents call ${this.provider.name} (${this.provider.model}) at ${endpoint} with tool calling${auth}.`,
+      note: `Agents call ${this.provider.name} (${this.provider.model})${endpoint ? ` at ${endpoint}` : ''} with tool calling${auth}.`,
     };
   }
 
