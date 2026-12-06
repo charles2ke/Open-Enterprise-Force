@@ -7,6 +7,7 @@ import {
   type RenderedEmailTemplate,
   renderTemplate,
   stringify,
+  templatePlaceholders,
 } from '@titoforce/shared';
 import type { Db } from '../db/database.ts';
 import { normalizeEmail, readableMatch } from '../platform/contact-points.ts';
@@ -48,11 +49,11 @@ const invalidTemplate = (message: string) => new AppError(400, 'invalid_template
 
 /** Every `{{ … }}` placeholder must be a valid expression about the values a rendered template has. */
 function checkPlaceholders(value: string, where: string): void {
-  for (const m of value.matchAll(/\{\{([\s\S]+?)\}\}/g)) {
-    const shown = truncate(m[0], 80);
+  for (const placeholder of templatePlaceholders(value)) {
+    const shown = truncate(value.slice(placeholder.start, placeholder.end), 80);
     let names: string[];
     try {
-      names = expressionIdentifiers(m[1]!.trim());
+      names = expressionIdentifiers(placeholder.expression.trim());
     } catch (err) {
       throw invalidTemplate(`Invalid placeholder "${shown}" in the ${where}: ${(err as Error).message}`);
     }

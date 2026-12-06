@@ -102,6 +102,16 @@ describe('email templates', () => {
     expect(await list('james')).toEqual([]);
   });
 
+  it('accepts and renders a body with many unmatched opening delimiters', async () => {
+    const body = '{{'.repeat(50_000);
+    const template = await create('james', { name: 'Unmatched braces', subject: 'Subject', body });
+    const contact = await s.records.create(await principal(s, 'james'), 'contact', { last_name: 'Braces' });
+    const result = await as.james!('POST', `/api/email-templates/${template.id}/render`, { recordId: contact.id });
+    expect(result.statusCode).toBe(200);
+    expect(result.json().body).toBe(body);
+    await as.james!('DELETE', `/api/email-templates/${template.id}`);
+  });
+
   it('fills in the record, its owner, the sender and the recipient as the user sees them', async () => {
     const priya = await principal(s, 'priya');
     const globex = await s.records.create(priya, 'account', { name: 'Globex' });

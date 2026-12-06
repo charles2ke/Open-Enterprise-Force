@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateExpression, ExpressionError, expressionIdentifiers, renderTemplate } from '../src/expression.ts';
+import { evaluateExpression, ExpressionError, expressionIdentifiers, renderTemplate, templatePlaceholders } from '../src/expression.ts';
 
 const now = new Date('2026-03-15T10:30:00.000Z');
 const ev = (src: string, ctx: Record<string, unknown> = {}) => evaluateExpression(src, ctx, { now });
@@ -50,5 +50,24 @@ describe('expression engine', () => {
     expect(renderTemplate('{{record.amount * 2}}', ctx)).toBe(10000);
     expect(renderTemplate(42, ctx)).toBe(42);
     expect(renderTemplate('{{ADD_DAYS(TODAY(), 1)}}', ctx, { now })).toBe('2026-03-16');
+  });
+
+  it('scans placeholders with the same nonempty, non-overlapping delimiter semantics', () => {
+    const samples = ['{{}}', '{{}}}', '{{}}{{x}}', '{{x}} {{y}}', '{{{{x}}', 'before {{x}} after {{', '{{x}} text }}'];
+    for (const value of samples) {
+      const expected = [...value.matchAll(/\{\{([\s\S]+?)\}\}/g)].map((m) => ({
+        start: m.index, end: m.index! + m[0].length, expression: m[1],
+      }));
+      expect([...templatePlaceholders(value)]).toEqual(expected);
+    }
+    expect(renderTemplate('  {{record.amount}} \n', { record: { amount: 5 } })).toBe(5);
+    expect(renderTemplate('{{record.amount}} {{record.amount}}', { record: { amount: 5 } })).toBe('5 5');
+    expect(() => renderTemplate('{{record.amount}} text }}', { record: { amount: 5 } })).toThrow(ExpressionError);
+  });
+
+  it('handles long unmatched opening delimiters', () => {
+    const value = '{{'.repeat(500_000);
+    expect([...templatePlaceholders(value)]).toEqual([]);
+    expect(renderTemplate(value, {})).toBe(value);
   });
 });

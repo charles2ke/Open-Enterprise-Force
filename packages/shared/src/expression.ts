@@ -495,7 +495,18 @@ export function expressionIdentifiers(src: string): string[] {
   return [...out];
 }
 
-const TEMPLATE_RE = /\{\{([\s\S]+?)\}\}/g;
+export function* templatePlaceholders(value: string): Generator<{ start: number; end: number; expression: string }> {
+  let pos = 0;
+  while (pos < value.length) {
+    const start = value.indexOf('{{', pos);
+    if (start < 0) return;
+    const close = value.indexOf('}}', start + 3);
+    if (close < 0) return;
+    const end = close + 2;
+    yield { start, end, expression: value.slice(start + 2, close) };
+    pos = end;
+  }
+}
 
 /**
  * Renders "{{ expression }}" placeholders. When the whole value is a single
@@ -503,7 +514,17 @@ const TEMPLATE_RE = /\{\{([\s\S]+?)\}\}/g;
  */
 export function renderTemplate(value: unknown, ctx: Record<string, unknown>, opts: EvalOptions = {}): unknown {
   if (typeof value !== 'string') return value;
-  const single = /^\s*\{\{([\s\S]+?)\}\}\s*$/.exec(value);
-  if (single && !single[1]!.includes('{{')) return evaluateExpression(single[1]!.trim(), ctx, opts);
-  return value.replace(TEMPLATE_RE, (_m, expr: string) => stringify(evaluateExpression(expr.trim(), ctx, opts)));
+  const trimmed = value.trim();
+  if (trimmed.length >= 5 && trimmed.startsWith('{{') && trimmed.endsWith('}}')) {
+    const expression = trimmed.slice(2, -2);
+    if (!expression.includes('{{')) return evaluateExpression(expression.trim(), ctx, opts);
+  }
+  const parts: string[] = [];
+  let pos = 0;
+  for (const placeholder of templatePlaceholders(value)) {
+    parts.push(value.slice(pos, placeholder.start), stringify(evaluateExpression(placeholder.expression.trim(), ctx, opts)));
+    pos = placeholder.end;
+  }
+  parts.push(value.slice(pos));
+  return parts.join('');
 }
