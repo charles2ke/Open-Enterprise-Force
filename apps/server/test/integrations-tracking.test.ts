@@ -67,6 +67,17 @@ describe('email tracking', () => {
     expect((await as.james!('GET', '/api/integrations/status')).json().emailTracking).toBe(true);
   });
 
+  it('preserves unreserved characters at the end of tracked links', async () => {
+    const destinations = ['https://example.com/reset?token=abc_', 'https://example.com/download~'];
+    const msg = await message((await send(destinations.join(' '))).activityId);
+    const stored = await links(msg.id);
+    expect(stored.map((link) => link.url)).toEqual(destinations);
+    for (const [index, link] of stored.entries()) {
+      const res = await visit(`/api/t/c/${link.id}`);
+      expect([res.statusCode, res.headers.location]).toEqual([302, destinations[index]]);
+    }
+  });
+
   it('sends an HTML version whose image counts opens and whose links count clicks', async () => {
     const body = 'Hi Ann <3,\nprices: https://example.com/pricing?a=1&b=2.\n  (docs: https://example.com/wiki/Foo_(bar)) and https://example.com/pricing?a=1&b=2!';
     const result = await send(body);
