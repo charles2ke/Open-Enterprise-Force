@@ -525,6 +525,22 @@ test('turns the support mailbox into a shared inbox that the team answers from',
     await expect
       .poll(async () => ((await (await page.request.get('/api/inbox/conversations')).json()) as unknown[]).length, { message: 'conversations synced', timeout: 20_000 })
       .toBe(2);
+    await page.goto(`/r/${nadia.id}`);
+    await timelineItem(page, 'History', 'March invoice').getByRole('button', { name: 'Reply to “March invoice”' }).click();
+    const memberReply = page.getByRole('form', { name: 'Email', exact: true });
+    await expect(memberReply.getByLabel('From')).toHaveValue(accountId);
+
+    await signIn(page, 'admin');
+    await page.goto(`/r/${nadia.id}`);
+    await timelineItem(page, 'History', 'March invoice').getByRole('button', { name: 'Reply to “March invoice”' }).click();
+    const outsiderReply = page.getByRole('form', { name: 'Email', exact: true });
+    await expect(outsiderReply.getByText(`From ${EMAIL_FROM} on your behalf; replies go to you.`)).toBeVisible();
+    await outsiderReply.getByLabel('Message', { exact: true }).fill('I will send the invoice.');
+    await outsiderReply.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText('Email sent', { exact: true })).toBeVisible();
+    expect(relay.messages.find((m) => m.to.includes(nadia.email))?.from).toBe(EMAIL_FROM);
+
+    await signIn(page, 'maria');
     await page.goto('/');
     await page.getByRole('link', { name: 'Shared Inbox', exact: true }).click();
     await expect(page).toHaveURL(/\/inbox$/);

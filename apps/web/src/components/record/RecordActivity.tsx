@@ -49,7 +49,7 @@ function Composer({ def, record, draft, draftKey, onCancelReply }: { def: Object
     <div className="space-y-2">
       <div role="radiogroup" aria-label={t('record.activity.typeLabel')} className="flex flex-wrap gap-1">
         {types.map((t) => {
-          const IconCmp = TYPE_ICON[t] ?? StickyNote;
+          const IconCmp = TYPE_ICON[t.toLowerCase() === 'sms' ? 'SMS' : t] ?? StickyNote;
           return (
             <button
               key={t}
@@ -71,7 +71,7 @@ function Composer({ def, record, draft, draftKey, onCancelReply }: { def: Object
         <CallComposer def={def} record={record} />
       ) : type === 'Meeting' ? (
         <MeetingComposer def={def} record={record} />
-      ) : type === 'SMS' && sms ? (
+      ) : type.toLowerCase() === 'sms' && sms ? (
         <SmsComposer def={def} record={record} />
       ) : (
         <ActivityComposer key={type} type={type} record={record} />
@@ -142,7 +142,8 @@ function ActivityComposer({ type, record }: { type: string; record: CrmRecord })
 function ActivityItem({ item, onReply }: { item: TimelineItem; onReply?: (item: TimelineItem) => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const IconCmp = TYPE_ICON[item.activityType ?? ''] ?? StickyNote;
+  const activityType = item.activityType?.toLowerCase() === 'sms' ? 'SMS' : item.activityType ?? '';
+  const IconCmp = TYPE_ICON[activityType] ?? StickyNote;
   const open = item.status === 'Open';
   const overdue = open && item.dueDate && item.dueDate < todayIso();
   const toggle = useMutation({
@@ -152,7 +153,7 @@ function ActivityItem({ item, onReply }: { item: TimelineItem; onReply?: (item: 
   });
   return (
     <>
-      <span className={cx('grid size-7 shrink-0 place-items-center rounded-full', TYPE_TINT[item.activityType ?? ''] ?? TYPE_TINT.Note)}>
+      <span className={cx('grid size-7 shrink-0 place-items-center rounded-full', TYPE_TINT[activityType] ?? TYPE_TINT.Note)}>
         <IconCmp className="size-3.5" aria-hidden />
       </span>
       <div className="min-w-0 flex-1">
@@ -435,6 +436,7 @@ function AgentItem({ item }: { item: TimelineItem }) {
 
 export function ActivityPanel({ def, record }: { def: ObjectDef; record: CrmRecord }) {
   const perms = usePermissions();
+  const inboxes = useIntegrationStatus().data?.inboxes ?? [];
   const [filter, setFilter] = useState<Filter>('all');
   const [draft, setDraft] = useState<EmailDraft | null>(null);
   const [draftKey, setDraftKey] = useState(0);
@@ -461,7 +463,7 @@ export function ActivityPanel({ def, record }: { def: ObjectDef; record: CrmReco
       subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`,
       inReplyTo: item.recordId ?? item.id,
       replyingTo: subject,
-      accountId: email.inbox?.accountId ?? null,
+      accountId: inboxes.find((inbox) => inbox.accountId === email.inbox?.accountId)?.accountId ?? null,
     });
     setDraftKey((k) => k + 1);
     composer.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
