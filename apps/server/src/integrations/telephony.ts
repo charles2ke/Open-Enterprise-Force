@@ -235,7 +235,7 @@ export class TelephonyService {
     if (provider !== 'telnyx') return call;
     if (leg === 'dialed') {
       if (!call.provider_call_id) return undefined;
-      return !params.ParentCallSid || params.ParentCallSid === call.provider_call_id ? call : undefined;
+      return params.ParentCallSid === call.provider_call_id ? call : undefined;
     }
     const sid = params.CallSid;
     if (!sid) return undefined;
@@ -431,6 +431,7 @@ export class TelephonyService {
 
   /** Status callbacks: the dialed party answered or hung up, or the whole call ended (also before reaching <Dial>). */
   async status(provider: TelephonyProviderName, callId: string | undefined, leg: string | undefined, params: WebhookParams): Promise<void> {
+    if (provider === 'telnyx' && leg === 'dialed' && !callId) return;
     const call = callId ? await this.callFor(provider, callId, params, leg) : await this.rowBySid(provider, params.CallSid);
     if (!call) return;
     const status = PROVIDER_STATUSES[params.CallStatus ?? ''];

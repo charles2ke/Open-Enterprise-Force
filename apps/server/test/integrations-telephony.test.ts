@@ -5,7 +5,7 @@ import { buildApp } from '../src/app.ts';
 import { twilioSignature } from '../src/integrations/telephony.ts';
 import type { Services } from '../src/services.ts';
 import { createTestServices, demoUser, principal } from './helpers.ts';
-import { type ApiClient, b64, FakeHttp, INTEGRATION_ENV, signIn, twilioPost } from './integration-fakes.ts';
+import { type ApiClient, b64, FakeHttp, INTEGRATION_ENV, signIn, TELNYX_ENV, telnyxPost, telnyxSignature, twilioPost } from './integration-fakes.ts';
 
 const CALLS = /^https:\/\/api\.twilio\.com\/2010-04-01\/Accounts\/AC123\/Calls\.json$/;
 const BASE = 'https://crm.example.com';
@@ -302,6 +302,54 @@ describe('without Twilio', () => {
     } finally {
       await plainApp.close();
       await plain.close();
+    }
+  });
+});
+
+describe('Telnyx dialed-leg callbacks', () => {
+  it('requires a signed matching parent even when the query string is changed', async () => {
+    const services = await createTestServices({ env: { TITO_PUBLIC_URL: BASE, TITO_DEFAULT_CALLING_CODE: '1', ...TELNYX_ENV } });
+    const telnyxApp = await buildApp(services);
+    try {
+      const client = await signIn(telnyxApp, 'james');
+      await client('PUT', '/api/integrations/phone', { phone: JAMES_PHONE });
+      await services.records.create(await principal(services, 'james'), 'contact', { last_name: 'Customer', mobile: ANN_PHONE });
+      const postForm = (url: string, form: Record<string, string>, opts?: Parameters<typeof telnyxPost>[3]) => telnyxPost(telnyxApp, url, { form }, opts);
+      const inbound = async (sid: string) => {
+        const res = await postForm('/api/telephony/telnyx/voice', { CallSid: sid, From: ANN_PHONE, To: TELNYX_ENV.TITO_TELNYX_NUMBER });
+        return new URL(attr(res.body, 'Dial', 'action')).searchParams.get('call')!;
+      };
+      const first = await inbound('parent-first');
+      const second = await inbound('parent-second');
+      const state = async (id: string) => (await client('GET', `/api/calls/${id}`)).json().call;
+      const status = '/api/telephony/telnyx/status';
+      const form = { CallSid: 'child-first', CallStatus: 'completed', CallDuration: '37' };
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = telnyxSignature(new URLSearchParams(form).toString(), String(timestamp));
+      const signed = { timestamp, signature };
+
+      expect((await postForm(`${status}?call=${first}&leg=dialed`, form, signed)).statusCode).toBe(200);
+      expect((await postForm(`${status}?call=${second}&leg=dialed`, form, signed)).statusCode).toBe(200);
+      expect((await state(first)).status).toBe('ringing');
+      expect((await state(second)).status).toBe('ringing');
+
+      await postForm(`${status}?call=${second}&leg=dialed`, { ...form, ParentCallSid: 'parent-first' });
+      expect((await state(second)).status).toBe('ringing');
+      // Changing only the unsigned leg parameter on a parent callback must not bypass correlation.
+      const parentForm = { CallSid: 'parent-first', CallStatus: 'in-progress' };
+      const parentSigned = { timestamp, signature: telnyxSignature(new URLSearchParams(parentForm).toString(), String(timestamp)) };
+      await postForm(`${status}?call=${first}`, parentForm, parentSigned);
+      await postForm(`${status}?call=${first}&leg=dialed`, parentForm, parentSigned);
+      await postForm(`${status}?leg=dialed`, parentForm, parentSigned);
+      expect((await state(first)).status).toBe('ringing');
+
+      await postForm(`${status}?call=${second}&leg=dialed`, { CallSid: 'child-second', ParentCallSid: 'parent-second', CallStatus: 'in-progress' });
+      expect((await state(second)).status).toBe('in-progress');
+      await postForm(`${status}?call=${second}&leg=dialed`, { ...form, CallSid: 'child-second', ParentCallSid: 'parent-second' });
+      expect(await state(second)).toMatchObject({ status: 'completed', durationSeconds: 37, outcome: 'Connected' });
+    } finally {
+      await telnyxApp.close();
+      await services.close();
     }
   });
 });
