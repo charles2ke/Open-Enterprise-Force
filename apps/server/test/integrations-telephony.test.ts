@@ -246,6 +246,19 @@ describe('calls to the Twilio number', () => {
     expect((await twilioPost(app, '/api/telephony/twilio/voice', form, withPort)).statusCode).toBe(200);
     expect(await s.db.all('SELECT id FROM calls WHERE provider_call_id = ?', ['CA200'])).toHaveLength(1);
   });
+
+  it('rate limits signed webhook requests from a single source IP', async () => {
+    const send = (remoteAddress: string) =>
+      twilioPost(app, '/api/telephony/twilio/status?call=missing', { CallStatus: 'completed' }, undefined, remoteAddress);
+    const sourceIp = '192.0.2.1';
+    for (let i = 1; i <= 120; i += 1) {
+      expect((await send(sourceIp)).statusCode, `request ${i}`).toBe(200);
+    }
+    const limited = await send(sourceIp);
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json().error.code).toBe('rate_limited');
+    expect((await send('192.0.2.2')).statusCode).toBe(200);
+  });
 });
 
 describe('calls logged by hand', () => {
