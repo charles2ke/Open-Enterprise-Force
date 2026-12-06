@@ -44,6 +44,45 @@ async function timeline(f: Fixture, id: string): Promise<TimelineItem[]> {
 }
 const texts = async (f: Fixture, id: string) => (await timeline(f, id)).filter((i) => i.activityType === 'SMS');
 
+it('uses the existing case-insensitive SMS picklist value for sent and received texts', async () => {
+  const http = new FakeHttp();
+  http.on('POST', TWILIO_MESSAGES, () => Response.json({ sid: 'SMmixed', status: 'queued' }, { status: 201 }));
+  const f = await fixture(INTEGRATION_ENV, http);
+  try {
+    const activity = f.s.metadata.get('activity')!;
+    const type = activity.fields.find((field) => field.apiName === 'type')!;
+    const options = type.options!.map((option) => option.value === 'SMS' ? { ...option, value: 'Sms' } : option);
+    await f.s.metadata.saveObject({ ...activity, fields: activity.fields.map((field) => field === type ? { ...field, options } : field) });
+
+    const sent = await f.james('POST', '/api/sms', { recordId: f.ann, to: ANN_PHONE, body: 'Hello' });
+    expect(sent.statusCode).toBe(201);
+    expect((await timeline(f, f.ann)).find((item) => item.id === sent.json().activityId)).toMatchObject({
+      activityType: 'Sms', body: 'Hello', sms: { direction: 'outbound' },
+    });
+    expect((await twilioPost(f.app, '/api/telephony/twilio/sms', {
+      AccountSid: 'AC123', MessageSid: 'SMmixed-in', From: ANN_PHONE, To: TWILIO_NUMBER, Body: 'Reply', NumMedia: '0',
+    })).statusCode).toBe(200);
+    expect((await timeline(f, f.ann)).find((item) => item.body === 'Reply')).toMatchObject({
+      activityType: 'Sms', sms: { direction: 'inbound' },
+    });
+
+    await f.s.metadata.saveObject({ ...activity, fields: activity.fields.map((field) => field === type ? { ...field, options: options.filter((option) => option.value !== 'Sms') } : field) });
+    const before = http.find('POST', TWILIO_MESSAGES).length;
+    expect(errorOf(await f.james('POST', '/api/sms', { recordId: f.ann, to: ANN_PHONE, body: 'Hello again' }))).toEqual([
+      400, 'Text messages are logged as SMS activities: an administrator has to add "SMS" to the Type picklist of activities.',
+    ]);
+    expect(http.find('POST', TWILIO_MESSAGES)).toHaveLength(before);
+    await twilioPost(f.app, '/api/telephony/twilio/sms', {
+      AccountSid: 'AC123', MessageSid: 'SMmissing-in', From: ANN_PHONE, To: TWILIO_NUMBER, Body: 'Not logged', NumMedia: '0',
+    });
+    expect((await timeline(f, f.ann)).find((item) => item.body === 'Not logged')).toBeUndefined();
+    expect(await f.s.db.get('SELECT activity_id, body FROM sms_messages WHERE provider_message_id = ?', ['SMmissing-in'])).toEqual({ activity_id: null, body: '' });
+  } finally {
+    await f.app.close();
+    await f.s.close();
+  }
+});
+
 async function notifications(f: Fixture, key: string) {
   return (await (await signIn(f.app, key))('GET', '/api/notifications')).json().items as { title: string; body: string | null; link: string | null }[];
 }
@@ -345,6 +384,22 @@ describe('Telnyx', () => {
     expect(dial.body).toContain(`>${ANN_PHONE}</Number>`);
     expect(dial.body).toContain(`callerId="${TELNYX_NUMBER}"`);
 
+    const other = (await f.james('POST', '/api/calls', { recordId: f.ann, phone: ANN_PHONE })).json().call;
+    await texml(`${BASE}/api/telephony/telnyx/bridge?call=${other.id}`, { CallSid: 'v3:other' });
+    const statusUrl = `${BASE}/api/telephony/telnyx/status`;
+    const timestamp = Math.floor(Date.now() / 1000);
+    for (const sid of ['v3:other', 'v3:parent']) {
+      const form = { CallSid: sid, CallStatus: 'in-progress' };
+      const raw = new URLSearchParams({ AccountSid: TELNYX_ENV.TITO_TELNYX_ACCOUNT_SID, ...form }).toString();
+      const opts = { timestamp, signature: telnyxSignature(raw, String(timestamp)) };
+      // The exact same signed parent callback can be replayed with an altered query.
+      expect((await texml(`${statusUrl}?call=${sid === 'v3:other' ? other.id : call.id}`, form, opts)).statusCode).toBe(200);
+      expect((await texml(`${statusUrl}?call=${call.id}&leg=dialed`, form, opts)).statusCode).toBe(200);
+      expect((await texml(`${statusUrl}?leg=dialed`, form, opts)).statusCode).toBe(200);
+      expect((await f.james('GET', `/api/calls/${call.id}`)).json().call.status).toBe('ringing');
+    }
+    await texml(`${statusUrl}?call=${call.id}&leg=dialed`, { CallSid: 'v3:child', CallStatus: 'completed', CallDuration: '5' });
+    expect((await f.james('GET', `/api/calls/${call.id}`)).json().call.status).toBe('ringing');
     await texml(`${BASE}/api/telephony/telnyx/status?call=${call.id}&leg=dialed`, { CallSid: 'v3:child', ParentCallSid: 'v3:intruder', CallStatus: 'in-progress' });
     expect((await f.james('GET', `/api/calls/${call.id}`)).json().call.status).toBe('ringing');
     await texml(`${BASE}/api/telephony/telnyx/status?call=${call.id}&leg=dialed`, { CallSid: 'v3:child', ParentCallSid: 'v3:parent', CallStatus: 'in-progress' });
@@ -361,6 +416,13 @@ describe('Telnyx', () => {
     expect(forward.statusCode).toBe(200);
     expect(forward.body).toContain(`>${JAMES_PHONE}</Number>`);
     expect(forward.body).toContain('answerOnBridge="true"');
+    const callId = /statusCallback="[^"]*[?]call=([^&"]+)/.exec(forward.body)?.[1];
+    expect(callId).toBeTruthy();
+    await texml(`${BASE}/api/telephony/telnyx/status?call=${callId}&leg=dialed`, { CallSid: 'v3:inbound-child', CallStatus: 'in-progress' });
+    expect((await f.james('GET', `/api/calls/${callId}`)).json().call.status).toBe('ringing');
+    await texml(`${BASE}/api/telephony/telnyx/status?call=${callId}&leg=dialed`, { CallSid: 'v3:inbound-child', ParentCallSid: 'v3:inbound', CallStatus: 'in-progress' });
+    await texml(`${BASE}/api/telephony/telnyx/status?call=${callId}&leg=dialed`, { CallSid: 'v3:inbound-child', ParentCallSid: 'v3:inbound', CallStatus: 'completed', CallDuration: '17' });
+    expect((await f.james('GET', `/api/calls/${callId}`)).json().call).toMatchObject({ status: 'completed', durationSeconds: 17 });
     expect((await twilioPost(f.app, '/api/telephony/twilio/voice', { CallSid: 'CA1', From: ANN_PHONE })).statusCode).toBe(404);
     expect((await twilioPost(f.app, '/api/telephony/twilio/sms', { MessageSid: 'SM1', From: ANN_PHONE, Body: 'Hi' })).statusCode).toBe(404);
   });

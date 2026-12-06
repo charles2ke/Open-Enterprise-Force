@@ -25,6 +25,7 @@ const TYPE_TINT: Record<string, string> = {
 };
 /** Activity types that are planned (open, with a due date) rather than logged after the fact. */
 const PLANNED = new Set(['Task', 'Meeting']);
+const iconType = (type: string) => type.toLowerCase() === 'sms' ? 'SMS' : type;
 
 type Filter = 'all' | 'activity' | 'history' | 'agent';
 
@@ -49,7 +50,7 @@ function Composer({ def, record, draft, draftKey, onCancelReply }: { def: Object
     <div className="space-y-2">
       <div role="radiogroup" aria-label={t('record.activity.typeLabel')} className="flex flex-wrap gap-1">
         {types.map((t) => {
-          const IconCmp = TYPE_ICON[t.toLowerCase() === 'sms' ? 'SMS' : t] ?? StickyNote;
+          const IconCmp = TYPE_ICON[iconType(t)] ?? StickyNote;
           return (
             <button
               key={t}
@@ -71,7 +72,7 @@ function Composer({ def, record, draft, draftKey, onCancelReply }: { def: Object
         <CallComposer def={def} record={record} />
       ) : type === 'Meeting' ? (
         <MeetingComposer def={def} record={record} />
-      ) : type.toLowerCase() === 'sms' && sms ? (
+      ) : type?.toLowerCase() === 'sms' && sms ? (
         <SmsComposer def={def} record={record} />
       ) : (
         <ActivityComposer key={type} type={type} record={record} />
@@ -142,7 +143,7 @@ function ActivityComposer({ type, record }: { type: string; record: CrmRecord })
 function ActivityItem({ item, onReply }: { item: TimelineItem; onReply?: (item: TimelineItem) => void }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const activityType = item.activityType?.toLowerCase() === 'sms' ? 'SMS' : item.activityType ?? '';
+  const activityType = iconType(item.activityType ?? '');
   const IconCmp = TYPE_ICON[activityType] ?? StickyNote;
   const open = item.status === 'Open';
   const overdue = open && item.dueDate && item.dueDate < todayIso();
@@ -436,7 +437,6 @@ function AgentItem({ item }: { item: TimelineItem }) {
 
 export function ActivityPanel({ def, record }: { def: ObjectDef; record: CrmRecord }) {
   const perms = usePermissions();
-  const inboxes = useIntegrationStatus().data?.inboxes ?? [];
   const [filter, setFilter] = useState<Filter>('all');
   const [draft, setDraft] = useState<EmailDraft | null>(null);
   const [draftKey, setDraftKey] = useState(0);
@@ -463,7 +463,7 @@ export function ActivityPanel({ def, record }: { def: ObjectDef; record: CrmReco
       subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`,
       inReplyTo: item.recordId ?? item.id,
       replyingTo: subject,
-      accountId: inboxes.find((inbox) => inbox.accountId === email.inbox?.accountId)?.accountId ?? null,
+      accountId: email.inbox?.accountId ?? null,
     });
     setDraftKey((k) => k + 1);
     composer.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });

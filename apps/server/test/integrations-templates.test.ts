@@ -112,26 +112,38 @@ describe('email templates', () => {
     await as.james!('DELETE', `/api/email-templates/${template.id}`);
   });
 
-  it('limits the rendered message and rejects explosive intermediate expressions', async () => {
-    const contact = await s.records.create(await principal(s, 'james'), 'contact', { last_name: 'Limits' });
-    const placeholder = `{{SUBSTITUTE('xx', 'x', '${'a'.repeat(500)}')}}`;
-    const body = placeholder.repeat(100);
-    const template = await create('james', { name: 'Limits', subject: 'Subject', body });
-    const render = () => as.james!('POST', `/api/email-templates/${template.id}/render`, { recordId: contact.id });
-    expect((await render()).json().body).toHaveLength(100_000);
-    await as.james!('PUT', `/api/email-templates/${template.id}`, { name: 'Limits', subject: 'Subject', body: `${body}!` });
-    expect(await error(render())).toEqual([400, 'invalid_template', 'The template could not be filled in: Result exceeds 100000 characters']);
+  it('rejects expression expansion and oversized rendered bodies for personal templates', async () => {
+    const contact = await s.records.create(await principal(s, 'james'), 'contact', { last_name: 'Bounds' });
+    let expansion = "'x'";
+    for (let i = 0; i < 30; i++) expansion = `SUBSTITUTE(${expansion}, 'x', 'xx')`;
+    let oversizedBody = "'x'";
+    for (let i = 0; i < 17; i++) oversizedBody = `SUBSTITUTE(${oversizedBody}, 'x', 'xx')`;
+    const payloads = [
+      `{{${expansion}}}`,
+      `prefix {{${expansion}}}`,
+      `{{${oversizedBody}}}`,
+      `{{SUBSTITUTE('xx', 'x', '${'a'.repeat(500)}')}}`.repeat(101),
+      `{{SUBSTITUTE('xx', 'x', '${'a'.repeat(1000)}')}}`.repeat(51),
+    ];
+    for (const body of payloads) {
+      const template = await create('james', { name: 'Bounded', subject: 'Subject', body });
+      const result = await error(as.james!('POST', `/api/email-templates/${template.id}/render`, { recordId: contact.id }));
+      expect(result[0]).toBe(400);
+      expect(result[1]).toBe('invalid_template');
+      expect(result[2]).toMatch(/String exceeds/);
+      await as.james!('DELETE', `/api/email-templates/${template.id}`);
+    }
+    let subjectExpansion = "'x'";
+    for (let i = 0; i < 7; i++) subjectExpansion = `SUBSTITUTE(${subjectExpansion}, 'x', 'xxxxxxxxxx')`;
+    const subjectTemplate = await create('james', { name: 'Subject bound', subject: `{{${subjectExpansion}}}`, body: 'ok' });
+    expect((await error(as.james!('POST', `/api/email-templates/${subjectTemplate.id}/render`, { recordId: contact.id })))[1]).toBe('invalid_template');
+    await as.james!('DELETE', `/api/email-templates/${subjectTemplate.id}`);
 
-    await as.james!('PUT', `/api/email-templates/${template.id}`, {
-      name: 'Limits', subject: 'Subject', body: `{{SUBSTITUTE('${'x'.repeat(1000)}', 'x', '${'a'.repeat(101)}')}}`,
-    });
-    expect(await error(render())).toEqual([400, 'invalid_template', 'The template could not be filled in: Result exceeds 100000 characters']);
-
-    let expression = "'x'";
-    for (let i = 0; i < 30; i++) expression = `SUBSTITUTE(${expression}, 'x', 'xx')`;
-    await as.james!('PUT', `/api/email-templates/${template.id}`, { name: 'Limits', subject: 'Subject', body: `{{LEN(${expression})}}` });
-    expect(await error(render())).toEqual([400, 'invalid_template', 'The template could not be filled in: Result exceeds 1000000 characters']);
-    await as.james!('DELETE', `/api/email-templates/${template.id}`);
+    const exact = await create('james', { name: 'Exact limit', subject: 'Subject', body: `{{SUBSTITUTE('xx', 'x', '${'a'.repeat(500)}')}}`.repeat(100) });
+    const rendered = await as.james!('POST', `/api/email-templates/${exact.id}/render`, { recordId: contact.id });
+    expect(rendered.statusCode).toBe(200);
+    expect(rendered.json().body).toHaveLength(100_000);
+    await as.james!('DELETE', `/api/email-templates/${exact.id}`);
   });
 
   it('fills in the record, its owner, the sender and the recipient as the user sees them', async () => {

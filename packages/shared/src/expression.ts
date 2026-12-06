@@ -37,7 +37,8 @@ interface Token {
 
 const MAX_LENGTH = 4000;
 const MAX_DEPTH = 64;
-const MAX_VALUE_LENGTH = 1_000_000;
+// Limits every intermediate expression string, independently of a template's output limit.
+export const MAX_EXPRESSION_STRING_LENGTH = 1_000_000;
 const BLOCKED_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const OPERATORS = ['&&', '||', '==', '!=', '<>', '<=', '>=', '=', '<', '>', '+', '-', '*', '/', '%', '!', '(', ')', ',', '?', ':', '&'];
 
@@ -244,12 +245,132 @@ export function truthy(v: unknown): boolean {
   return !(v === false || v === null || v === undefined || v === 0 || v === '' || Number.isNaN(v));
 }
 
+function checkLength(length: number, max: number): void {
+  if (length > max) throw new ExpressionError(`String exceeds ${max} characters`);
+}
+
+// Count JSON escaping before JSON.stringify can allocate an oversized result.
+function jsonStringLength(s: string, max: number): number {
+  let length = 2;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 34 || c === 92 || c === 8 || c === 9 || c === 10 || c === 12 || c === 13) length += 2;
+    else if (c < 32 || (c >= 0xd800 && c <= 0xdfff && !(c <= 0xdbff && i + 1 < s.length && s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) <= 0xdfff) && !(c >= 0xdc00 && i > 0 && s.charCodeAt(i - 1) >= 0xd800 && s.charCodeAt(i - 1) <= 0xdbff))) length += 6;
+    else length++;
+    checkLength(length, max);
+  }
+  return length;
+}
+
+function boundedJson(v: object, max: number): string {
+  let length = 0;
+  let root = true;
+  const counts = new WeakMap<object, number>();
+  const result = JSON.stringify(v, function (this: unknown, key, value: unknown) {
+    if (!root) {
+      const array = Array.isArray(this);
+      if (!array && (value === undefined || typeof value === 'function' || typeof value === 'symbol')) return value;
+      const holder = this as object;
+      const count = counts.get(holder) ?? 0;
+      if (count) length++;
+      counts.set(holder, count + 1);
+      if (!array) length += jsonStringLength(key, max) + 1;
+    }
+    root = false;
+    if (typeof value === 'string') length += jsonStringLength(value, max);
+    else if (value !== null && typeof value === 'object') length += 2;
+    else length += typeof value === 'number' ? String(value).length : value === false ? 5 : 4;
+    checkLength(length, max);
+    return value;
+  });
+  checkLength(result?.length ?? 0, max);
+  return result;
+}
+
 export function stringify(v: unknown): string {
   if (v === null || v === undefined) return '';
   if (typeof v === 'number') return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
-  if (Array.isArray(v)) return v.map(stringify).join(', ');
+  if (Array.isArray(v)) return v.map((item) => stringify(item)).join(', ');
   if (typeof v === 'object') return JSON.stringify(v);
   return String(v);
+}
+
+export function boundedStringify(v: unknown, max: number): string {
+  if (Array.isArray(v)) {
+    const parts: string[] = [];
+    let remaining = max;
+    for (const item of v) {
+      if (parts.length) remaining -= 2;
+      checkLength(0, remaining);
+      const part = boundedStringify(item, remaining);
+      remaining -= part.length;
+      parts.push(part);
+    }
+    return parts.join(', ');
+  }
+  const result = v !== null && typeof v === 'object' ? boundedJson(v, max) : stringify(v);
+  checkLength(result.length, max);
+  return result;
+}
+
+const expressionString = (v: unknown): string => boundedStringify(v, MAX_EXPRESSION_STRING_LENGTH);
+
+function expressionConcat(values: unknown[]): string {
+  const parts: string[] = [];
+  let remaining = MAX_EXPRESSION_STRING_LENGTH;
+  for (const value of values) {
+    const part = boundedStringify(value, remaining);
+    remaining -= part.length;
+    parts.push(part);
+  }
+  return parts.join('');
+}
+
+function substitute(a: unknown, b: unknown, c: unknown): string {
+  const source = expressionString(a);
+  const search = expressionString(b);
+  const replacement = expressionString(c);
+  let count = 0;
+  if (search === '') count = Math.max(0, source.length - 1);
+  else {
+    for (let pos = 0; ; ) {
+      const found = source.indexOf(search, pos);
+      if (found < 0) break;
+      count++;
+      pos = found + search.length;
+    }
+  }
+  checkLength(source.length + count * (replacement.length - search.length), MAX_EXPRESSION_STRING_LENGTH);
+  return source.split(search).join(replacement);
+}
+
+function changeCase(value: unknown, upper: boolean): string {
+  const source = expressionString(value);
+  let length = 0;
+  for (const char of source) {
+    length += (upper ? char.toUpperCase() : char.toLowerCase()).length;
+    checkLength(length, MAX_EXPRESSION_STRING_LENGTH);
+  }
+  return upper ? source.toUpperCase() : source.toLowerCase();
+}
+
+function nativeString(value: unknown): string {
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    let remaining = MAX_EXPRESSION_STRING_LENGTH;
+    for (const item of value) {
+      if (parts.length) remaining--;
+      checkLength(0, remaining);
+      const part = item == null ? '' : nativeString(item);
+      checkLength(part.length, remaining);
+      remaining -= part.length;
+      parts.push(part);
+    }
+    return parts.join(',');
+  }
+  const result = String(value);
+  checkLength(result.length, MAX_EXPRESSION_STRING_LENGTH);
+  return result;
 }
 
 function looseEquals(a: unknown, b: unknown): boolean {
@@ -257,7 +378,7 @@ function looseEquals(a: unknown, b: unknown): boolean {
   if (isBlank(a) || isBlank(b)) return false;
   if (typeof a === 'boolean' || typeof b === 'boolean') return truthy(a) === truthy(b) && (typeof a === typeof b || isBoolString(a) || isBoolString(b));
   if (isNumeric(a) && isNumeric(b)) return toNum(a) === toNum(b);
-  return String(a) === String(b);
+  return nativeString(a) === nativeString(b);
 }
 
 function isBoolString(v: unknown): boolean {
@@ -267,8 +388,8 @@ function isBoolString(v: unknown): boolean {
 function compare(a: unknown, b: unknown): number | null {
   if (isBlank(a) || isBlank(b)) return null;
   if (isNumeric(a) && isNumeric(b)) return toNum(a) - toNum(b);
-  const sa = String(a);
-  const sb = String(b);
+  const sa = nativeString(a);
+  const sb = nativeString(b);
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
@@ -291,44 +412,8 @@ function utcMidnight(d: Date): number {
 
 export interface EvalOptions {
   now?: Date;
+  /** Maximum rendered string length; single-placeholder results retain their original type. */
   maxOutputLength?: number;
-}
-
-function checkLength(length: number, limit = MAX_VALUE_LENGTH): void {
-  if (length > limit) throw new ExpressionError(`Result exceeds ${limit} characters`);
-}
-
-function concatStrings(values: unknown[]): string {
-  const parts: string[] = [];
-  let length = 0;
-  for (const value of values) {
-    const part = stringify(value);
-    length += part.length;
-    checkLength(length);
-    parts.push(part);
-  }
-  return parts.join('');
-}
-
-function substitute(a: unknown, b: unknown, c: unknown): string {
-  const source = stringify(a);
-  const search = stringify(b);
-  const replacement = stringify(c);
-  checkLength(source.length);
-  checkLength(search.length);
-  checkLength(replacement.length);
-  let count = 0;
-  if (search === '') {
-    count = Math.max(0, source.length - 1);
-  } else {
-    let pos = 0;
-    while ((pos = source.indexOf(search, pos)) !== -1) {
-      count++;
-      pos += search.length;
-    }
-  }
-  checkLength(source.length + count * (replacement.length - search.length));
-  return source.split(search).join(replacement);
 }
 
 interface FnDef {
@@ -367,17 +452,17 @@ const FUNCTIONS: Record<string, FnDef> = {
   MAX: { arity: [1, Infinity], fn: (args) => Math.max(...args.map(toNum)) },
   MOD: { arity: [2, 2], fn: ([a, b]) => (toNum(b) === 0 ? null : toNum(a) % toNum(b)) },
   VALUE: { arity: [1, 1], fn: ([a]) => (isNumeric(a) ? toNum(a) : null) },
-  TEXT: { arity: [1, 1], fn: ([a]) => stringify(a) },
-  CONCAT: { arity: [1, Infinity], fn: (args) => concatStrings(args) },
-  UPPER: { arity: [1, 1], fn: ([a]) => stringify(a).toUpperCase() },
-  LOWER: { arity: [1, 1], fn: ([a]) => stringify(a).toLowerCase() },
-  TRIM: { arity: [1, 1], fn: ([a]) => stringify(a).trim() },
-  LEN: { arity: [1, 1], fn: ([a]) => stringify(a).length },
-  LEFT: { arity: [2, 2], fn: ([a, n]) => stringify(a).slice(0, Math.max(0, toNum(n))) },
-  RIGHT: { arity: [2, 2], fn: ([a, n]) => (toNum(n) <= 0 ? '' : stringify(a).slice(-toNum(n))) },
+  TEXT: { arity: [1, 1], fn: ([a]) => expressionString(a) },
+  CONCAT: { arity: [1, Infinity], fn: expressionConcat },
+  UPPER: { arity: [1, 1], fn: ([a]) => changeCase(a, true) },
+  LOWER: { arity: [1, 1], fn: ([a]) => changeCase(a, false) },
+  TRIM: { arity: [1, 1], fn: ([a]) => expressionString(a).trim() },
+  LEN: { arity: [1, 1], fn: ([a]) => expressionString(a).length },
+  LEFT: { arity: [2, 2], fn: ([a, n]) => expressionString(a).slice(0, Math.max(0, toNum(n))) },
+  RIGHT: { arity: [2, 2], fn: ([a, n]) => (toNum(n) <= 0 ? '' : expressionString(a).slice(-toNum(n))) },
   CONTAINS: {
     arity: [2, 2],
-    fn: ([a, b]) => (Array.isArray(a) ? a.some((x) => looseEquals(x, b)) : stringify(a).toLowerCase().includes(stringify(b).toLowerCase())),
+    fn: ([a, b]) => (Array.isArray(a) ? a.some((x) => looseEquals(x, b)) : changeCase(a, false).includes(changeCase(b, false))),
   },
   SUBSTITUTE: { arity: [3, 3], fn: ([a, b, c]) => substitute(a, b, c) },
   TODAY: { arity: [0, 0], fn: (_args, opts) => toDateOnlyString(nowOf(opts)) },
@@ -429,12 +514,12 @@ function resolvePath(ctx: Record<string, unknown>, path: string[]): unknown {
 }
 
 function evalNode(node: Node, ctx: Record<string, unknown>, opts: EvalOptions): unknown {
-  const value = evalNodeInner(node, ctx, opts);
-  if (typeof value === 'string') checkLength(value.length);
+  const value = evalNodeUnchecked(node, ctx, opts);
+  if (typeof value === 'string') checkLength(value.length, MAX_EXPRESSION_STRING_LENGTH);
   return value;
 }
 
-function evalNodeInner(node: Node, ctx: Record<string, unknown>, opts: EvalOptions): unknown {
+function evalNodeUnchecked(node: Node, ctx: Record<string, unknown>, opts: EvalOptions): unknown {
   switch (node.k) {
     case 'num':
     case 'str':
@@ -460,9 +545,9 @@ function evalNodeInner(node: Node, ctx: Record<string, unknown>, opts: EvalOptio
       const r = evalNode(node.r, ctx, opts);
       switch (node.op) {
         case '&':
-          return concatStrings([l, r]);
+          return expressionConcat([l, r]);
         case '+':
-          if ((typeof l === 'string' && !isNumeric(l)) || (typeof r === 'string' && !isNumeric(r))) return concatStrings([l, r]);
+          if ((typeof l === 'string' && !isNumeric(l)) || (typeof r === 'string' && !isNumeric(r))) return expressionConcat([l, r]);
           return toNum(l) + toNum(r);
         case '-':
           return toNum(l) - toNum(r);
@@ -564,23 +649,25 @@ export function renderTemplate(value: unknown, ctx: Record<string, unknown>, opt
     const expression = trimmed.slice(2, -2);
     if (!expression.includes('{{')) {
       const result = evaluateExpression(expression.trim(), ctx, opts);
-      if (typeof result === 'string' && opts.maxOutputLength !== undefined) checkLength(result.length, opts.maxOutputLength);
+      if (opts.maxOutputLength !== undefined) boundedStringify(result, opts.maxOutputLength);
       return result;
     }
   }
   const parts: string[] = [];
   let pos = 0;
   let length = 0;
-  const append = (part: string): void => {
-    length += part.length;
-    if (opts.maxOutputLength !== undefined) checkLength(length, opts.maxOutputLength);
-    parts.push(part);
-  };
+  const max = opts.maxOutputLength ?? Infinity;
   for (const placeholder of templatePlaceholders(value)) {
-    append(value.slice(pos, placeholder.start));
-    append(stringify(evaluateExpression(placeholder.expression.trim(), ctx, opts)));
+    length += placeholder.start - pos;
+    checkLength(length, max);
+    parts.push(value.slice(pos, placeholder.start));
+    const result = boundedStringify(evaluateExpression(placeholder.expression.trim(), ctx, opts), Math.min(max - length, MAX_EXPRESSION_STRING_LENGTH));
+    length += result.length;
+    parts.push(result);
     pos = placeholder.end;
   }
-  append(value.slice(pos));
+  length += value.length - pos;
+  checkLength(length, max);
+  parts.push(value.slice(pos));
   return parts.join('');
 }

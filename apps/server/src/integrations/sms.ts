@@ -159,10 +159,10 @@ export class SmsService {
     return this.d.db.get<SmsRow>(`SELECT ${SMS_COLUMNS} FROM sms_messages WHERE provider = ? AND provider_message_id = ?`, [provider, messageId]);
   }
 
-  /** Resolve the configured value; an administrator may have removed it from the picklist. */
-  private smsType(): string | undefined {
+  /** Resolve the configured value, or use SMS when the type has no restricted options. */
+  private smsType(): string | null {
     const type = this.d.metadata.get('activity')?.fields.find((f) => f.apiName === 'type');
-    return !type?.options?.length ? 'SMS' : type.options.find((o) => o.value.toLowerCase() === 'sms')?.value;
+    return !type?.options?.length ? 'SMS' : type.options.find((o) => o.value.toLowerCase() === 'sms')?.value ?? null;
   }
 
   async isOptedOut(phone: string): Promise<boolean> {

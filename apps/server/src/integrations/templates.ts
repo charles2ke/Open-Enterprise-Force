@@ -1,12 +1,13 @@
 import {
+  boundedStringify,
   type CrmRecord,
   type EmailTemplateDTO,
   type EmailTemplateInput,
   ExpressionError,
   expressionIdentifiers,
+  MAX_EXPRESSION_STRING_LENGTH,
   type RenderedEmailTemplate,
   renderTemplate,
-  stringify,
   templatePlaceholders,
 } from '@titoforce/shared';
 import type { Db } from '../db/database.ts';
@@ -138,10 +139,10 @@ export class EmailTemplateService {
     }
     const ctx = await this.context(principal, record, to);
     try {
-      const subject = cleanSubject(stringify(renderTemplate(template.subject, ctx, { maxOutputLength: MAX_BODY })));
-      const body = stringify(renderTemplate(template.body, ctx, { maxOutputLength: MAX_BODY }));
-      if (body.length > MAX_BODY) throw new ExpressionError(`Result exceeds ${MAX_BODY} characters`);
-      return { subject, body };
+      return {
+        subject: cleanSubject(boundedStringify(renderTemplate(template.subject, ctx), MAX_EXPRESSION_STRING_LENGTH)),
+        body: boundedStringify(renderTemplate(template.body, ctx, { maxOutputLength: MAX_BODY }), MAX_BODY),
+      };
     } catch (err) {
       if (err instanceof ExpressionError) throw invalidTemplate(`The template could not be filled in: ${err.message}`);
       throw err;

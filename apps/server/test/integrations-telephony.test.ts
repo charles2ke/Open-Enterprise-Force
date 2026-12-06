@@ -123,7 +123,8 @@ describe('click-to-call', () => {
     const activity = await s.records.get(await principal(s, 'james'), 'activity', ringing.activityId);
     expect(activity.fields).toMatchObject({ subject: 'Call to Ann Customer', type: 'Call', status: 'Open', related_to: ann });
 
-    await post(legStatus, { CallSid: 'CA1-leg', ParentCallSid: 'CA1', CallStatus: 'in-progress' });
+    // Twilio signs the callback URL, so its dialed-leg callbacks do not require a parent SID.
+    await post(legStatus, { CallSid: 'CA1-leg', CallStatus: 'in-progress' });
     expect((await callOf(james, call.id)).call.status).toBe('in-progress');
     await post(legStatus, { CallSid: 'CA1-leg', ParentCallSid: 'CA1', CallStatus: 'completed', CallDuration: '42' });
     // The <Dial> action and the end of the whole call arrive afterwards and change nothing.

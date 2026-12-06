@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateExpression, ExpressionError, expressionIdentifiers, renderTemplate, templatePlaceholders } from '../src/expression.ts';
+import { boundedStringify, evaluateExpression, ExpressionError, expressionIdentifiers, MAX_EXPRESSION_STRING_LENGTH, renderTemplate, stringify, templatePlaceholders } from '../src/expression.ts';
 
 const now = new Date('2026-03-15T10:30:00.000Z');
 const ev = (src: string, ctx: Record<string, unknown> = {}) => evaluateExpression(src, ctx, { now });
@@ -35,7 +35,7 @@ describe('expression engine', () => {
   it('bounds intermediate string expansion before allocating SUBSTITUTE results', () => {
     let expression = "'x'";
     for (let i = 0; i < 30; i++) expression = `SUBSTITUTE(${expression}, 'x', 'xx')`;
-    expect(() => ev(`LEN(${expression})`)).toThrow(/Result exceeds 1000000 characters/);
+    expect(() => ev(`LEN(${expression})`)).toThrow(/String exceeds 1000000 characters/);
     expect(ev("SUBSTITUTE('aaaa', 'aa', 'b')")).toBe('bb');
     expect(ev("SUBSTITUTE('abc', '', '-')")).toBe('a-b-c');
     expect(ev("SUBSTITUTE('', '', '-')")).toBe('');
@@ -53,7 +53,8 @@ describe('expression engine', () => {
     expect(() => renderTemplate('x{{value}}{{value}}', ctx, { maxOutputLength: 6 })).toThrow(ExpressionError);
     expect(renderTemplate('{{value}}', ctx, { maxOutputLength: 3 })).toBe('abc');
     expect(() => renderTemplate('{{value}}', ctx, { maxOutputLength: 2 })).toThrow(ExpressionError);
-    expect(renderTemplate('{{value}}', { value: 42 }, { maxOutputLength: 1 })).toBe(42);
+    expect(() => renderTemplate('{{value}}', { value: 42 }, { maxOutputLength: 1 })).toThrow(ExpressionError);
+    expect(renderTemplate('{{value}}', { value: 42 }, { maxOutputLength: 2 })).toBe(42);
   });
 
   it('blocks prototype access and unknown functions', () => {
@@ -93,5 +94,53 @@ describe('expression engine', () => {
     const value = '{{'.repeat(500_000);
     expect([...templatePlaceholders(value)]).toEqual([]);
     expect(renderTemplate(value, {})).toBe(value);
+  });
+
+  it('bounds intermediate expansion before SUBSTITUTE, CONCAT, and concatenation allocate', () => {
+    let expr = "'x'";
+    for (let i = 0; i < 30; i++) expr = `SUBSTITUTE(${expr}, 'x', 'xx')`;
+    expect(() => ev(expr)).toThrow(ExpressionError);
+    expect(() => ev(`LEFT(${expr}, 1)`)).toThrow(ExpressionError);
+    const half = 'a'.repeat(MAX_EXPRESSION_STRING_LENGTH / 2);
+    expect(ev("SUBSTITUTE(a, 'a', 'aa')", { a: half })).toHaveLength(MAX_EXPRESSION_STRING_LENGTH);
+    expect(() => ev("SUBSTITUTE(a, 'a', 'aaa')", { a: half })).toThrow(ExpressionError);
+    expect(() => ev("SUBSTITUTE(a, '', 'xx')", { a: half })).toThrow(ExpressionError);
+    expect(() => ev('CONCAT(a, a, a)', { a: half })).toThrow(ExpressionError);
+    expect(() => ev('a & a & a', { a: half })).toThrow(ExpressionError);
+    expect(() => ev("a + 'x'", { a: 'a'.repeat(MAX_EXPRESSION_STRING_LENGTH) })).toThrow(ExpressionError);
+    expect(ev("SUBSTITUTE('abc', '', '-')")).toBe('a-b-c');
+    expect(ev("SUBSTITUTE('😀', '', '-')")).toBe('\ud83d-\ude00');
+    expect(ev("SUBSTITUTE('aaa', 'aa', 'z')")).toBe('za');
+    expect(ev("SUBSTITUTE('xx', 'x', '$&')")).toBe('$&$&');
+    expect(ev("SUBSTITUTE('abc', 'missing', 'x')")).toBe('abc');
+  });
+
+  it('bounds context strings, case conversions, and structured value serialization', () => {
+    const max = MAX_EXPRESSION_STRING_LENGTH;
+    expect(() => ev('a', { a: 'x'.repeat(max + 1) })).toThrow(ExpressionError);
+    expect(() => ev('UPPER(a)', { a: 'ß'.repeat(max / 2 + 1) })).toThrow(ExpressionError);
+    expect(ev("LOWER('ΟΣ')")).toBe('ος');
+    expect(() => ev('TEXT(a)', { a: { text: '\n'.repeat(max / 2) } })).toThrow(ExpressionError);
+    expect(() => ev('TEXT(a)', { a: ['x'.repeat(max / 2), 'x'.repeat(max / 2)] })).toThrow(ExpressionError);
+    expect(boundedStringify({ text: 'a\n' }, 14)).toBe('{"text":"a\\n"}');
+    expect(() => boundedStringify({ text: 'a\n' }, 13)).toThrow(ExpressionError);
+  });
+
+  it('preserves stringify compatibility as an Array.map callback', () => {
+    expect(['first', 'second', 3.456, null, ['nested', 'array']].map(stringify))
+      .toEqual(['first', 'second', '3.46', '', 'nested, array']);
+    expect(stringify(['first', ['second', 42], null])).toBe('first, second, 42, ');
+  });
+
+  it('checks template output length before joining and keeps single-placeholder types', () => {
+    const opts = { maxOutputLength: 5 };
+    expect(renderTemplate('x{{a}}z', { a: '123' }, opts)).toBe('x123z');
+    expect(() => renderTemplate('x{{a}}z', { a: '1234' }, opts)).toThrow(ExpressionError);
+    expect(() => renderTemplate('{{a}}-{{a}}', { a: '123' }, opts)).toThrow(ExpressionError);
+    expect(() => renderTemplate('abcdef', {}, opts)).toThrow(ExpressionError);
+    expect(renderTemplate('{{a}}', { a: 12 }, opts)).toBe(12);
+    expect(renderTemplate("{{LEFT(SUBSTITUTE('xxx', 'x', 'abc'), 5)}}", {}, opts)).toBe('abcab');
+    expect(() => renderTemplate('{{a}}', { a: '123456' }, opts)).toThrow(ExpressionError);
+    expect(() => renderTemplate('{{a}}', { a: { x: '123' } }, opts)).toThrow(ExpressionError);
   });
 });

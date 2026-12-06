@@ -44,7 +44,7 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
   const [body, setBody] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [attachmentIds, setAttachmentIds] = useState<string[]>([]);
-  const [accountId, setAccountId] = useState(draft?.accountId ?? '');
+  const [accountId, setAccountId] = useState<string | null>(null);
   const [template, setTemplate] = useState<{ id: string; name: string } | null>(null);
   const [track, setTrack] = useState(true);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -53,7 +53,8 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
   const trackingAllowed = status.data?.emailTracking ?? false;
   const senders = (accounts.data ?? []).filter((a) => a.capabilities.sendEmail);
   // Without a mailbox or relay of their own, members of shared inboxes still send from those.
-  const from = accountId || email?.accountId || (email?.mode === 'log' ? (inboxes[0]?.accountId ?? '') : '');
+  const replyAccount = inboxes.find((i) => i.accountId === draft?.accountId)?.accountId;
+  const from = (accountId ?? replyAccount) || email?.accountId || (email?.mode === 'log' ? (inboxes[0]?.accountId ?? '') : '');
   const inbox = inboxes.find((i) => i.accountId === from) ?? null;
   const canSend = !!email && (email.mode !== 'log' || !!inbox);
   const maxBytes = status.data?.attachmentMaxBytes ?? null;
