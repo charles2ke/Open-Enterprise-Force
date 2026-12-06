@@ -1,4 +1,4 @@
-# titoForce
+# titoForce - Open Enterprise Work Platform 
 
 **An open-source, agentic CRM, ERP and work platform.** Sales, service, marketing, operations (orders, inventory,
 purchasing and accounting), work management and HR run on one metadata-driven core. AI agents work through the same
