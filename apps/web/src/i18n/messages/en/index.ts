@@ -44,6 +44,7 @@ import mfa from './mfa.ts';
 import emailTemplates from './emailTemplates.ts';
 import setupInboxes from './setupInboxes.ts';
 import inbox from './inbox.ts';
+import operator from './operator.ts';
 
 /** English source catalog: one namespace per UI area. */
 export default {
@@ -93,4 +94,5 @@ export default {
   emailTemplates,
   setupInboxes,
   inbox,
+  operator,
 };

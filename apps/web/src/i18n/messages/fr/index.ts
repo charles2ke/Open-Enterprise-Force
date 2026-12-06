@@ -45,6 +45,7 @@ import mfa from './mfa.ts';
 import emailTemplates from './emailTemplates.ts';
 import setupInboxes from './setupInboxes.ts';
 import inbox from './inbox.ts';
+import operator from './operator.ts';
 
 const messages: Translation = {
   common,
@@ -93,6 +94,7 @@ const messages: Translation = {
   emailTemplates,
   setupInboxes,
   inbox,
+  operator,
 };
 
 export default messages;

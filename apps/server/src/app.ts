@@ -15,6 +15,7 @@ import { inboxRoutes } from './routes/inboxes.ts';
 import { sessionCookieName } from './routes/http.ts';
 import { integrationRoutes } from './routes/integrations.ts';
 import { layoutRoutes } from './routes/layouts.ts';
+import { operatorRoutes } from './routes/operator.ts';
 import { orgRoutes } from './routes/orgs.ts';
 import { platformRoutes } from './routes/platform.ts';
 import { publicRoutes } from './routes/public.ts';
@@ -191,8 +192,9 @@ export async function buildApp(target: Platform | Services, opts: AppOptions = {
   }
 
   // Every API request runs inside its organization's context (see tenancy/context.ts), so `s` reaches the right services.
+  // The operator console's API belongs to no organization (see routes/operator.ts).
   app.addHook('onRequest', (req, _reply, done) => {
-    if (!req.url.startsWith('/api/') || req.routeOptions.url === '/api/health') return done();
+    if (!req.url.startsWith('/api/') || req.routeOptions.url === '/api/health' || req.routeOptions.config?.operator) return done();
     resolveTenant(req).then(
       (ctx) => {
         req.tenantContext = ctx;
@@ -266,6 +268,7 @@ export async function buildApp(target: Platform | Services, opts: AppOptions = {
   authRoutes(app, s, platform);
   ssoRoutes(app, s);
   orgRoutes(app, s, platform);
+  operatorRoutes(app, platform);
   realtimeRoutes(app, platform);
   platformRoutes(app, s);
   layoutRoutes(app, s);
