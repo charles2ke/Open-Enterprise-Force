@@ -245,6 +245,15 @@ describe('calls to the Twilio number', () => {
     expect((await twilioPost(app, '/api/telephony/twilio/voice', form, withPort)).statusCode).toBe(200);
     expect(await s.db.all('SELECT id FROM calls WHERE provider_call_id = ?', ['CA200'])).toHaveLength(1);
   });
+
+  it('rate limits signed webhook requests from a single source IP', async () => {
+    let response;
+    for (let i = 0; i < 121; i += 1) {
+      response = await twilioPost(app, '/api/telephony/twilio/status?call=missing', { CallStatus: 'completed' });
+      if (response.statusCode === 429) break;
+    }
+    expect(response?.statusCode).toBe(429);
+  });
 });
 
 describe('calls logged by hand', () => {

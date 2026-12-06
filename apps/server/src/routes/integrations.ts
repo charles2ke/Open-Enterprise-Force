@@ -7,7 +7,7 @@ import type { IntegrationService } from '../integrations/index.ts';
 import type { Services } from '../services.ts';
 import type { Platform } from '../tenancy/platform.ts';
 import { organizationBaseUrl } from '../tenancy/urls.ts';
-import { AppError, badRequest, conflict, forbidden, notFound } from '../util.ts';
+import { AppError, badRequest, conflict, forbidden, notFound, RateLimiter } from '../util.ts';
 import { auth, inOrganization, params, parse, principalOf, query, tenantOf } from './http.ts';
 import * as schemas from './schemas.ts';
 
@@ -35,6 +35,7 @@ export function integrationRoutes(app: FastifyInstance, s: Services, platform: P
   const maxBytes = platform.config.integrations.attachmentMaxBytes;
   const uploadLimit = Math.ceil((maxBytes * 4) / 3) + 64 * 1024;
   const sendLimit = Math.ceil((Math.max(maxBytes, 20 * 1024 * 1024) * 4) / 3) + 1024 * 1024;
+  const twilioWebhooks = new RateLimiter(120, 60_000);
 
   // ---------- status ----------
 
@@ -221,6 +222,7 @@ export function integrationRoutes(app: FastifyInstance, s: Services, platform: P
       if (!integrations().telephony.verify(req.url, body, Array.isArray(signature) ? signature[0] : signature)) {
         throw new AppError(403, 'invalid_signature', 'The request signature is not valid');
       }
+      if (!twilioWebhooks.hit(req.ip)) throw new AppError(429, 'rate_limited', 'Too many telephony webhook requests. Please wait a minute.');
       const twiml = (await handle(query(req), body)) ?? EMPTY_TWIML;
       return reply.header('content-type', 'text/xml; charset=utf-8').send(twiml);
     });
