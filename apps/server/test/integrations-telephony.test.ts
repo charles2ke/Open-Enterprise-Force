@@ -248,12 +248,16 @@ describe('calls to the Twilio number', () => {
   });
 
   it('rate limits signed webhook requests from a single source IP', async () => {
-    let response;
-    for (let i = 0; i < 121; i += 1) {
-      response = await twilioPost(app, '/api/telephony/twilio/status?call=missing', { CallStatus: 'completed' });
-      if (response.statusCode === 429) break;
+    const send = (remoteAddress: string) =>
+      twilioPost(app, '/api/telephony/twilio/status?call=missing', { CallStatus: 'completed' }, undefined, remoteAddress);
+    const sourceIp = '192.0.2.1';
+    for (let i = 1; i <= 120; i += 1) {
+      expect((await send(sourceIp)).statusCode, `request ${i}`).toBe(200);
     }
-    expect(response?.statusCode).toBe(429);
+    const limited = await send(sourceIp);
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json().error.code).toBe('rate_limited');
+    expect((await send('192.0.2.2')).statusCode).toBe(200);
   });
 });
 

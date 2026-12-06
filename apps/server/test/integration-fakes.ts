@@ -300,11 +300,12 @@ export async function startWebServer(): Promise<{
 // ---------- Twilio webhooks ----------
 
 /** Posts a webhook the way Twilio does: a form body signed with the account's auth token. */
-export function twilioPost(app: FastifyInstance, url: string, form: Record<string, string>, signature?: string | null) {
+export function twilioPost(app: FastifyInstance, url: string, form: Record<string, string>, signature?: string | null, remoteAddress?: string) {
   const sig = signature === undefined ? twilioSignature('twilio-token', `https://crm.example.com${url}`, form) : signature;
   return app.inject({
     method: 'POST',
     url,
+    remoteAddress,
     headers: { 'content-type': 'application/x-www-form-urlencoded', ...(sig ? { 'x-twilio-signature': sig } : {}) },
     payload: new URLSearchParams(form).toString(),
   });
