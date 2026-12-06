@@ -5,7 +5,7 @@ import { buildApp } from '../src/app.ts';
 import { twilioSignature } from '../src/integrations/telephony.ts';
 import type { Services } from '../src/services.ts';
 import { createTestServices, demoUser, principal } from './helpers.ts';
-import { type ApiClient, b64, FakeHttp, INTEGRATION_ENV, signIn, twilioPost } from './integration-fakes.ts';
+import { type ApiClient, b64, FakeHttp, INTEGRATION_ENV, signIn, TELNYX_ENV, telnyxPost, telnyxSignature, twilioPost } from './integration-fakes.ts';
 
 const CALLS = /^https:\/\/api\.twilio\.com\/2010-04-01\/Accounts\/AC123\/Calls\.json$/;
 const BASE = 'https://crm.example.com';
@@ -66,7 +66,7 @@ async function notifications(key: string) {
 
 describe('phone numbers of users', () => {
   it('saves the number titoForce rings and keeps it from other users', async () => {
-    expect((await james('GET', '/api/integrations/status')).json().telephony).toEqual({ twilio: true, phone: null, ready: false, number: '+14155550000' });
+    expect((await james('GET', '/api/integrations/status')).json().telephony).toEqual({ provider: 'twilio', phone: null, ready: false, number: '+14155550000', sms: true });
     expect(errorOf(await james('POST', '/api/calls', { recordId: ann, phone: ANN_PHONE }))).toEqual([
       400,
       'Add your phone number in Settings first: titoForce rings your phone, then connects the call.',
@@ -75,7 +75,7 @@ describe('phone numbers of users', () => {
 
     // National numbers get the server's default calling code.
     expect((await james('PUT', '/api/integrations/phone', { phone: '(628) 555-0100' })).json().phone).toBe(JAMES_PHONE);
-    expect((await james('GET', '/api/integrations/status')).json().telephony).toEqual({ twilio: true, phone: JAMES_PHONE, ready: true, number: '+14155550000' });
+    expect((await james('GET', '/api/integrations/status')).json().telephony).toEqual({ provider: 'twilio', phone: JAMES_PHONE, ready: true, number: '+14155550000', sms: true });
 
     const jamesIn = async (client: ApiClient) => (await client('GET', '/api/users')).json().find((u: { email: string }) => u.email === 'james@titoforce.example');
     expect(await jamesIn(priya)).not.toHaveProperty('phone');
@@ -123,7 +123,8 @@ describe('click-to-call', () => {
     const activity = await s.records.get(await principal(s, 'james'), 'activity', ringing.activityId);
     expect(activity.fields).toMatchObject({ subject: 'Call to Ann Customer', type: 'Call', status: 'Open', related_to: ann });
 
-    await post(legStatus, { CallSid: 'CA1-leg', ParentCallSid: 'CA1', CallStatus: 'in-progress' });
+    // Twilio signs the callback URL, so its dialed-leg callbacks do not require a parent SID.
+    await post(legStatus, { CallSid: 'CA1-leg', CallStatus: 'in-progress' });
     expect((await callOf(james, call.id)).call.status).toBe('in-progress');
     await post(legStatus, { CallSid: 'CA1-leg', ParentCallSid: 'CA1', CallStatus: 'completed', CallDuration: '42' });
     // The <Dial> action and the end of the whole call arrive afterwards and change nothing.
@@ -295,13 +296,61 @@ describe('without Twilio', () => {
     try {
       const client = await signIn(plainApp, 'james');
       const contact = (await plain.records.create(await principal(plain, 'james'), 'contact', { last_name: 'Customer' })).id;
-      expect((await client('GET', '/api/integrations/status')).json().telephony).toMatchObject({ twilio: false, ready: false, number: null });
-      expect(errorOf(await client('POST', '/api/calls', { recordId: contact, phone: ANN_PHONE }))).toEqual([400, 'Calling is not set up: an administrator has to configure Twilio.']);
+      expect((await client('GET', '/api/integrations/status')).json().telephony).toMatchObject({ provider: null, ready: false, number: null, sms: false });
+      expect(errorOf(await client('POST', '/api/calls', { recordId: contact, phone: ANN_PHONE }))).toEqual([400, 'Calling is not set up: an administrator has to configure Twilio or Telnyx.']);
       expect((await client('POST', '/api/calls/log', { recordId: contact, direction: 'outbound' })).statusCode).toBe(201);
       expect((await twilioPost(plainApp, '/api/telephony/twilio/voice', { CallSid: 'CA1', From: ANN_PHONE })).statusCode).toBe(404);
     } finally {
       await plainApp.close();
       await plain.close();
+    }
+  });
+});
+
+describe('Telnyx dialed-leg callbacks', () => {
+  it('requires a signed matching parent even when the query string is changed', async () => {
+    const services = await createTestServices({ env: { TITO_PUBLIC_URL: BASE, TITO_DEFAULT_CALLING_CODE: '1', ...TELNYX_ENV } });
+    const telnyxApp = await buildApp(services);
+    try {
+      const client = await signIn(telnyxApp, 'james');
+      await client('PUT', '/api/integrations/phone', { phone: JAMES_PHONE });
+      await services.records.create(await principal(services, 'james'), 'contact', { last_name: 'Customer', mobile: ANN_PHONE });
+      const postForm = (url: string, form: Record<string, string>, opts?: Parameters<typeof telnyxPost>[3]) => telnyxPost(telnyxApp, url, { form }, opts);
+      const inbound = async (sid: string) => {
+        const res = await postForm('/api/telephony/telnyx/voice', { CallSid: sid, From: ANN_PHONE, To: TELNYX_ENV.TITO_TELNYX_NUMBER });
+        return new URL(attr(res.body, 'Dial', 'action')).searchParams.get('call')!;
+      };
+      const first = await inbound('parent-first');
+      const second = await inbound('parent-second');
+      const state = async (id: string) => (await client('GET', `/api/calls/${id}`)).json().call;
+      const status = '/api/telephony/telnyx/status';
+      const form = { CallSid: 'child-first', CallStatus: 'completed', CallDuration: '37' };
+      const timestamp = Math.floor(Date.now() / 1000);
+      const signature = telnyxSignature(new URLSearchParams(form).toString(), String(timestamp));
+      const signed = { timestamp, signature };
+
+      expect((await postForm(`${status}?call=${first}&leg=dialed`, form, signed)).statusCode).toBe(200);
+      expect((await postForm(`${status}?call=${second}&leg=dialed`, form, signed)).statusCode).toBe(200);
+      expect((await state(first)).status).toBe('ringing');
+      expect((await state(second)).status).toBe('ringing');
+
+      await postForm(`${status}?call=${second}&leg=dialed`, { ...form, ParentCallSid: 'parent-first' });
+      expect((await state(second)).status).toBe('ringing');
+      // Changing only the unsigned leg parameter on a parent callback must not bypass correlation.
+      const parentForm = { CallSid: 'parent-first', CallStatus: 'in-progress' };
+      const parentSigned = { timestamp, signature: telnyxSignature(new URLSearchParams(parentForm).toString(), String(timestamp)) };
+      await postForm(`${status}?call=${first}`, parentForm, parentSigned);
+      await postForm(`${status}?call=${first}&leg=dialed`, parentForm, parentSigned);
+      await postForm(`${status}?leg=dialed`, parentForm, parentSigned);
+      expect((await state(first)).status).toBe('ringing');
+
+      await postForm(`${status}?call=${second}&leg=dialed`, { CallSid: 'child-second', ParentCallSid: 'parent-second', CallStatus: 'in-progress' });
+      expect((await state(second)).status).toBe('in-progress');
+      await postForm(`${status}?call=${second}&leg=dialed`, { ...form, CallSid: 'child-second', ParentCallSid: 'parent-second' });
+      expect(await state(second)).toMatchObject({ status: 'completed', durationSeconds: 37, outcome: 'Connected' });
+    } finally {
+      await telnyxApp.close();
+      await services.close();
     }
   });
 });
