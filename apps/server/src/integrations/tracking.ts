@@ -30,7 +30,7 @@ export function safeUrl(value: string): string | null {
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"]+/gi;
 /** Punctuation that ends a sentence or wraps a URL rather than being part of it. */
-const TRAILING = /[.,;:!?'*_~]/;
+const TRAILING = /[.,;:!?'*]/;
 const OPENER = new Map([
   [')', '('],
   [']', '['],

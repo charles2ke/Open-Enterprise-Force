@@ -112,6 +112,40 @@ describe('email templates', () => {
     await as.james!('DELETE', `/api/email-templates/${template.id}`);
   });
 
+  it('rejects expression expansion and oversized rendered bodies for personal templates', async () => {
+    const contact = await s.records.create(await principal(s, 'james'), 'contact', { last_name: 'Bounds' });
+    let expansion = "'x'";
+    for (let i = 0; i < 30; i++) expansion = `SUBSTITUTE(${expansion}, 'x', 'xx')`;
+    let oversizedBody = "'x'";
+    for (let i = 0; i < 17; i++) oversizedBody = `SUBSTITUTE(${oversizedBody}, 'x', 'xx')`;
+    const payloads = [
+      `{{${expansion}}}`,
+      `prefix {{${expansion}}}`,
+      `{{${oversizedBody}}}`,
+      `{{SUBSTITUTE('xx', 'x', '${'a'.repeat(500)}')}}`.repeat(101),
+      `{{SUBSTITUTE('xx', 'x', '${'a'.repeat(1000)}')}}`.repeat(51),
+    ];
+    for (const body of payloads) {
+      const template = await create('james', { name: 'Bounded', subject: 'Subject', body });
+      const result = await error(as.james!('POST', `/api/email-templates/${template.id}/render`, { recordId: contact.id }));
+      expect(result[0]).toBe(400);
+      expect(result[1]).toBe('invalid_template');
+      expect(result[2]).toMatch(/String exceeds/);
+      await as.james!('DELETE', `/api/email-templates/${template.id}`);
+    }
+    let subjectExpansion = "'x'";
+    for (let i = 0; i < 7; i++) subjectExpansion = `SUBSTITUTE(${subjectExpansion}, 'x', 'xxxxxxxxxx')`;
+    const subjectTemplate = await create('james', { name: 'Subject bound', subject: `{{${subjectExpansion}}}`, body: 'ok' });
+    expect((await error(as.james!('POST', `/api/email-templates/${subjectTemplate.id}/render`, { recordId: contact.id })))[1]).toBe('invalid_template');
+    await as.james!('DELETE', `/api/email-templates/${subjectTemplate.id}`);
+
+    const exact = await create('james', { name: 'Exact limit', subject: 'Subject', body: `{{SUBSTITUTE('xx', 'x', '${'a'.repeat(500)}')}}`.repeat(100) });
+    const rendered = await as.james!('POST', `/api/email-templates/${exact.id}/render`, { recordId: contact.id });
+    expect(rendered.statusCode).toBe(200);
+    expect(rendered.json().body).toHaveLength(100_000);
+    await as.james!('DELETE', `/api/email-templates/${exact.id}`);
+  });
+
   it('fills in the record, its owner, the sender and the recipient as the user sees them', async () => {
     const priya = await principal(s, 'priya');
     const globex = await s.records.create(priya, 'account', { name: 'Globex' });

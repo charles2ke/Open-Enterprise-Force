@@ -402,6 +402,23 @@ test('logs a text message from a customer on their record, and offers to text ba
   await snap(page, '65-text-message');
 });
 
+test('offers the text composer for an existing mixed-case SMS activity type', async ({ page }) => {
+  await signIn(page, 'maria');
+  const contact = await createContact(page, 'Mixed', 'Case', { phone: '+19175550123' });
+  await page.route('**/api/objects', async (route) => {
+    const response = await route.fetch();
+    const objects = await response.json();
+    const type = objects.find((object: { apiName: string }) => object.apiName === 'activity').fields.find((field: { apiName: string }) => field.apiName === 'type');
+    type.options.find((option: { value: string }) => option.value === 'SMS').value = 'Sms';
+    await route.fulfill({ response, json: objects });
+  });
+  await page.goto(`/r/${contact.id}`);
+  await page.getByRole('radio', { name: 'Sms', exact: true }).click();
+  const composer = page.getByRole('form', { name: 'Send a text message' });
+  await expect(composer.getByLabel('To', { exact: true })).toHaveValue('+19175550123');
+  await expect(composer.getByRole('button', { name: 'Send text' })).toBeVisible();
+});
+
 test('writes an email from an organization template and shows when it is opened and clicked', async ({ page, request }) => {
   const relay = await startSmtpRelay();
   const name = `Pilot follow-up ${Date.now().toString(36)}`;

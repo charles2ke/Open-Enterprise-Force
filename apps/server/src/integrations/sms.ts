@@ -159,10 +159,10 @@ export class SmsService {
     return this.d.db.get<SmsRow>(`SELECT ${SMS_COLUMNS} FROM sms_messages WHERE provider = ? AND provider_message_id = ?`, [provider, messageId]);
   }
 
-  /** Activities can be of type "SMS" (an administrator may have removed it from the picklist). */
-  private smsType(): boolean {
+  /** Resolve the configured value, or use SMS when the type has no restricted options. */
+  private smsType(): string | null {
     const type = this.d.metadata.get('activity')?.fields.find((f) => f.apiName === 'type');
-    return !type?.options?.length || type.options.some((o) => o.value === 'SMS');
+    return !type?.options?.length ? 'SMS' : type.options.find((o) => o.value.toLowerCase() === 'sms')?.value ?? null;
   }
 
   async isOptedOut(phone: string): Promise<boolean> {
@@ -188,7 +188,8 @@ export class SmsService {
     const body = input.body.replace(/\r\n?/g, '\n').trim();
     if (!body) throw badRequest('Write a message');
     if (body.length > SMS_MAX_LENGTH) throw badRequest(`A text message can be at most ${SMS_MAX_LENGTH} characters`);
-    if (!this.smsType()) throw badRequest('Text messages are logged as SMS activities: an administrator has to add "SMS" to the Type picklist of activities.');
+    const smsType = this.smsType();
+    if (!smsType) throw badRequest('Text messages are logged as SMS activities: an administrator has to add "SMS" to the Type picklist of activities.');
     if (await this.isOptedOut(to)) throw optedOut();
     if (!this.limiter.hit(userId)) throw new AppError(429, 'rate_limited', 'You can send at most 60 text messages per hour');
 
@@ -219,7 +220,7 @@ export class SmsService {
       const activity = await this.d.records.create(
         principal,
         'activity',
-        { subject: truncate(`Text to ${target.name || to}`, 255), type: 'SMS', status: 'Completed', due_date: now.slice(0, 10), related_to: target.id, description: body },
+        { subject: truncate(`Text to ${target.name || to}`, 255), type: smsType, status: 'Completed', due_date: now.slice(0, 10), related_to: target.id, description: body },
         { afterInsert: (tx, rec) => tx.run('UPDATE sms_messages SET activity_id = ? WHERE id = ?', [rec.id, id]).then(() => undefined) },
       );
       return { activityId: activity.id, sms: toSmsDetails((await this.row(id))!) };
@@ -335,7 +336,8 @@ export class SmsService {
          VALUES (?, ?, ?, ?, 'inbound', 'received', ?, ?, ?, ?, ?, NULL, ?, ?)`,
         [id, activityId, userId, recordId, provider, msg.messageId, activityId ? from : '', activityId ? to : '', activityId ? body : '', now, now],
       );
-    if (!userId || !this.smsType()) {
+    const smsType = this.smsType();
+    if (!userId || !smsType) {
       await insert(this.d.db, null);
       return;
     }
@@ -346,7 +348,7 @@ export class SmsService {
       const activity = await this.d.records.create(
         principal,
         'activity',
-        { subject: truncate(`Text from ${name}`, 255), type: 'SMS', status: 'Completed', due_date: now.slice(0, 10), related_to: record?.id ?? null, description: body || null },
+        { subject: truncate(`Text from ${name}`, 255), type: smsType, status: 'Completed', due_date: now.slice(0, 10), related_to: record?.id ?? null, description: body || null },
         { afterInsert: (tx, rec) => insert(tx, rec.id).then(() => undefined) },
       );
       await this.d.notifications.notify([userId], `Text from ${name}`, body || null, `/r/${activity.id}`);

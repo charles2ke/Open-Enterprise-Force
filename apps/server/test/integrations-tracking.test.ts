@@ -128,6 +128,17 @@ describe('email tracking', () => {
     expect((await links(msg.id))[0]!.click_count).toBe(2);
   });
 
+  it('preserves trailing underscores and tildes in tracked destinations', async () => {
+    const destinations = ['https://example.com/reset?token=abc_', 'https://example.com/file~'];
+    const msg = await message((await send(`${destinations[0]}. (${destinations[1]})`)).activityId);
+    const stored = await links(msg.id);
+    expect(stored.map((link) => link.url)).toEqual(destinations);
+    for (const [i, link] of stored.entries()) {
+      const res = await visit(`/api/t/c/${link.id}`);
+      expect([res.statusCode, res.headers.location]).toEqual([302, destinations[i]]);
+    }
+  });
+
   it('still answers requests over the rate limit, without counting them', async () => {
     const msg = await message((await send('https://example.com/limited')).activityId);
     const [link] = await links(msg.id);

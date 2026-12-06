@@ -846,6 +846,8 @@ and calendars, and add their phone number, in **My settings**.
   - `TITO_TELNYX_PUBLIC_KEY` is the base64 public key in Mission Control under _Account Settings › Keys &
     Credentials › Public Key_. Telnyx signs the body of each webhook with it, and webhooks older than 5 minutes are
     refused, so keep the server's clock accurate.
+  - Dialed-leg status callbacks must include the matching `ParentCallSid`; callbacks without it are ignored. In that
+    case, call progress and outcome depend on the other call callbacks.
   - Telnyx refuses texts that need more than 10 parts (1,530 characters, or 670 with emoji or letters outside the GSM
     alphabet) unless the messaging profile splits long messages.
 - **Phone calls**, through either provider:
