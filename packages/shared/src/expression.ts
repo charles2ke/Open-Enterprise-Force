@@ -37,6 +37,7 @@ interface Token {
 
 const MAX_LENGTH = 4000;
 const MAX_DEPTH = 64;
+const MAX_VALUE_LENGTH = 1_000_000;
 const BLOCKED_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const OPERATORS = ['&&', '||', '==', '!=', '<>', '<=', '>=', '=', '<', '>', '+', '-', '*', '/', '%', '!', '(', ')', ',', '?', ':', '&'];
 
@@ -290,6 +291,44 @@ function utcMidnight(d: Date): number {
 
 export interface EvalOptions {
   now?: Date;
+  maxOutputLength?: number;
+}
+
+function checkLength(length: number, limit = MAX_VALUE_LENGTH): void {
+  if (length > limit) throw new ExpressionError(`Result exceeds ${limit} characters`);
+}
+
+function concatStrings(values: unknown[]): string {
+  const parts: string[] = [];
+  let length = 0;
+  for (const value of values) {
+    const part = stringify(value);
+    length += part.length;
+    checkLength(length);
+    parts.push(part);
+  }
+  return parts.join('');
+}
+
+function substitute(a: unknown, b: unknown, c: unknown): string {
+  const source = stringify(a);
+  const search = stringify(b);
+  const replacement = stringify(c);
+  checkLength(source.length);
+  checkLength(search.length);
+  checkLength(replacement.length);
+  let count = 0;
+  if (search === '') {
+    count = Math.max(0, source.length - 1);
+  } else {
+    let pos = 0;
+    while ((pos = source.indexOf(search, pos)) !== -1) {
+      count++;
+      pos += search.length;
+    }
+  }
+  checkLength(source.length + count * (replacement.length - search.length));
+  return source.split(search).join(replacement);
 }
 
 interface FnDef {
@@ -329,7 +368,7 @@ const FUNCTIONS: Record<string, FnDef> = {
   MOD: { arity: [2, 2], fn: ([a, b]) => (toNum(b) === 0 ? null : toNum(a) % toNum(b)) },
   VALUE: { arity: [1, 1], fn: ([a]) => (isNumeric(a) ? toNum(a) : null) },
   TEXT: { arity: [1, 1], fn: ([a]) => stringify(a) },
-  CONCAT: { arity: [1, Infinity], fn: (args) => args.map(stringify).join('') },
+  CONCAT: { arity: [1, Infinity], fn: (args) => concatStrings(args) },
   UPPER: { arity: [1, 1], fn: ([a]) => stringify(a).toUpperCase() },
   LOWER: { arity: [1, 1], fn: ([a]) => stringify(a).toLowerCase() },
   TRIM: { arity: [1, 1], fn: ([a]) => stringify(a).trim() },
@@ -340,7 +379,7 @@ const FUNCTIONS: Record<string, FnDef> = {
     arity: [2, 2],
     fn: ([a, b]) => (Array.isArray(a) ? a.some((x) => looseEquals(x, b)) : stringify(a).toLowerCase().includes(stringify(b).toLowerCase())),
   },
-  SUBSTITUTE: { arity: [3, 3], fn: ([a, b, c]) => stringify(a).split(stringify(b)).join(stringify(c)) },
+  SUBSTITUTE: { arity: [3, 3], fn: ([a, b, c]) => substitute(a, b, c) },
   TODAY: { arity: [0, 0], fn: (_args, opts) => toDateOnlyString(nowOf(opts)) },
   NOW: { arity: [0, 0], fn: (_args, opts) => nowOf(opts).toISOString() },
   DATE: {
@@ -390,6 +429,12 @@ function resolvePath(ctx: Record<string, unknown>, path: string[]): unknown {
 }
 
 function evalNode(node: Node, ctx: Record<string, unknown>, opts: EvalOptions): unknown {
+  const value = evalNodeInner(node, ctx, opts);
+  if (typeof value === 'string') checkLength(value.length);
+  return value;
+}
+
+function evalNodeInner(node: Node, ctx: Record<string, unknown>, opts: EvalOptions): unknown {
   switch (node.k) {
     case 'num':
     case 'str':
@@ -415,9 +460,9 @@ function evalNode(node: Node, ctx: Record<string, unknown>, opts: EvalOptions): 
       const r = evalNode(node.r, ctx, opts);
       switch (node.op) {
         case '&':
-          return stringify(l) + stringify(r);
+          return concatStrings([l, r]);
         case '+':
-          if ((typeof l === 'string' && !isNumeric(l)) || (typeof r === 'string' && !isNumeric(r))) return stringify(l) + stringify(r);
+          if ((typeof l === 'string' && !isNumeric(l)) || (typeof r === 'string' && !isNumeric(r))) return concatStrings([l, r]);
           return toNum(l) + toNum(r);
         case '-':
           return toNum(l) - toNum(r);
@@ -517,14 +562,25 @@ export function renderTemplate(value: unknown, ctx: Record<string, unknown>, opt
   const trimmed = value.trim();
   if (trimmed.length >= 5 && trimmed.startsWith('{{') && trimmed.endsWith('}}')) {
     const expression = trimmed.slice(2, -2);
-    if (!expression.includes('{{')) return evaluateExpression(expression.trim(), ctx, opts);
+    if (!expression.includes('{{')) {
+      const result = evaluateExpression(expression.trim(), ctx, opts);
+      if (typeof result === 'string' && opts.maxOutputLength !== undefined) checkLength(result.length, opts.maxOutputLength);
+      return result;
+    }
   }
   const parts: string[] = [];
   let pos = 0;
+  let length = 0;
+  const append = (part: string): void => {
+    length += part.length;
+    if (opts.maxOutputLength !== undefined) checkLength(length, opts.maxOutputLength);
+    parts.push(part);
+  };
   for (const placeholder of templatePlaceholders(value)) {
-    parts.push(value.slice(pos, placeholder.start), stringify(evaluateExpression(placeholder.expression.trim(), ctx, opts)));
+    append(value.slice(pos, placeholder.start));
+    append(stringify(evaluateExpression(placeholder.expression.trim(), ctx, opts)));
     pos = placeholder.end;
   }
-  parts.push(value.slice(pos));
+  append(value.slice(pos));
   return parts.join('');
 }

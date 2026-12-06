@@ -112,6 +112,28 @@ describe('email templates', () => {
     await as.james!('DELETE', `/api/email-templates/${template.id}`);
   });
 
+  it('limits the rendered message and rejects explosive intermediate expressions', async () => {
+    const contact = await s.records.create(await principal(s, 'james'), 'contact', { last_name: 'Limits' });
+    const placeholder = `{{SUBSTITUTE('xx', 'x', '${'a'.repeat(500)}')}}`;
+    const body = placeholder.repeat(100);
+    const template = await create('james', { name: 'Limits', subject: 'Subject', body });
+    const render = () => as.james!('POST', `/api/email-templates/${template.id}/render`, { recordId: contact.id });
+    expect((await render()).json().body).toHaveLength(100_000);
+    await as.james!('PUT', `/api/email-templates/${template.id}`, { name: 'Limits', subject: 'Subject', body: `${body}!` });
+    expect(await error(render())).toEqual([400, 'invalid_template', 'The template could not be filled in: Result exceeds 100000 characters']);
+
+    await as.james!('PUT', `/api/email-templates/${template.id}`, {
+      name: 'Limits', subject: 'Subject', body: `{{SUBSTITUTE('${'x'.repeat(1000)}', 'x', '${'a'.repeat(101)}')}}`,
+    });
+    expect(await error(render())).toEqual([400, 'invalid_template', 'The template could not be filled in: Result exceeds 100000 characters']);
+
+    let expression = "'x'";
+    for (let i = 0; i < 30; i++) expression = `SUBSTITUTE(${expression}, 'x', 'xx')`;
+    await as.james!('PUT', `/api/email-templates/${template.id}`, { name: 'Limits', subject: 'Subject', body: `{{LEN(${expression})}}` });
+    expect(await error(render())).toEqual([400, 'invalid_template', 'The template could not be filled in: Result exceeds 1000000 characters']);
+    await as.james!('DELETE', `/api/email-templates/${template.id}`);
+  });
+
   it('fills in the record, its owner, the sender and the recipient as the user sees them', async () => {
     const priya = await principal(s, 'priya');
     const globex = await s.records.create(priya, 'account', { name: 'Globex' });

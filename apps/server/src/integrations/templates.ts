@@ -138,7 +138,10 @@ export class EmailTemplateService {
     }
     const ctx = await this.context(principal, record, to);
     try {
-      return { subject: cleanSubject(stringify(renderTemplate(template.subject, ctx))), body: stringify(renderTemplate(template.body, ctx)) };
+      const subject = cleanSubject(stringify(renderTemplate(template.subject, ctx, { maxOutputLength: MAX_BODY })));
+      const body = stringify(renderTemplate(template.body, ctx, { maxOutputLength: MAX_BODY }));
+      if (body.length > MAX_BODY) throw new ExpressionError(`Result exceeds ${MAX_BODY} characters`);
+      return { subject, body };
     } catch (err) {
       if (err instanceof ExpressionError) throw invalidTemplate(`The template could not be filled in: ${err.message}`);
       throw err;

@@ -32,6 +32,30 @@ describe('expression engine', () => {
     expect(ev('related.pto_balance - record.days', { related: { pto_balance: 15 }, record: { days: 3 } })).toBe(12);
   });
 
+  it('bounds intermediate string expansion before allocating SUBSTITUTE results', () => {
+    let expression = "'x'";
+    for (let i = 0; i < 30; i++) expression = `SUBSTITUTE(${expression}, 'x', 'xx')`;
+    expect(() => ev(`LEN(${expression})`)).toThrow(/Result exceeds 1000000 characters/);
+    expect(ev("SUBSTITUTE('aaaa', 'aa', 'b')")).toBe('bb');
+    expect(ev("SUBSTITUTE('abc', '', '-')")).toBe('a-b-c');
+    expect(ev("SUBSTITUTE('', '', '-')")).toBe('');
+    expect(ev("SUBSTITUTE('abc', 'z', 'x')")).toBe('abc');
+    expect(ev("SUBSTITUTE(value, 'x', 'xx')", { value: 'x'.repeat(500_000) })).toHaveLength(1_000_000);
+    expect(() => ev("SUBSTITUTE(value, 'x', 'xx')", { value: 'x'.repeat(500_001) })).toThrow(ExpressionError);
+    expect(() => ev("SUBSTITUTE(value, '', 'xx')", { value: 'x'.repeat(400_000) })).toThrow(ExpressionError);
+    expect(() => ev("CONCAT(value, value)", { value: 'a'.repeat(500_001) })).toThrow(ExpressionError);
+    expect(() => ev("value & value", { value: 'a'.repeat(500_001) })).toThrow(ExpressionError);
+  });
+
+  it('bounds combined template output when requested', () => {
+    const ctx = { value: 'abc' };
+    expect(renderTemplate('x{{value}}{{value}}', ctx, { maxOutputLength: 7 })).toBe('xabcabc');
+    expect(() => renderTemplate('x{{value}}{{value}}', ctx, { maxOutputLength: 6 })).toThrow(ExpressionError);
+    expect(renderTemplate('{{value}}', ctx, { maxOutputLength: 3 })).toBe('abc');
+    expect(() => renderTemplate('{{value}}', ctx, { maxOutputLength: 2 })).toThrow(ExpressionError);
+    expect(renderTemplate('{{value}}', { value: 42 }, { maxOutputLength: 1 })).toBe(42);
+  });
+
   it('blocks prototype access and unknown functions', () => {
     expect(() => ev('constructor.constructor')).toThrow(ExpressionError);
     expect(() => ev('a.__proto__')).toThrow(ExpressionError);
