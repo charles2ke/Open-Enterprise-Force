@@ -42,6 +42,9 @@ import setupIntegrations from './setupIntegrations.ts';
 import composers from './composers.ts';
 import recordFiles from './recordFiles.ts';
 import mfa from './mfa.ts';
+import emailTemplates from './emailTemplates.ts';
+import setupInboxes from './setupInboxes.ts';
+import inbox from './inbox.ts';
 import operator from './operator.ts';
 
 const messages: Translation = {
@@ -88,6 +91,9 @@ const messages: Translation = {
   composers,
   recordFiles,
   mfa,
+  emailTemplates,
+  setupInboxes,
+  inbox,
   operator,
 };
 
