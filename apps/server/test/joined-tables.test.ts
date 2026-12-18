@@ -205,6 +205,15 @@ describe('joined table API', () => {
     expect((await app.inject({ method: 'DELETE', url: `/api/joined-tables/${id}`, headers: { cookie: cookies.admin! } })).statusCode).toBe(200);
     expect((await app.inject({ url: `/api/joined-tables/${id}`, headers: { cookie: cookies.admin! } })).statusCode).toBe(404);
   });
+
+  it('limits how often each user runs joined tables', async () => {
+    const run = () => app.inject({ url: '/api/joined-tables/missing/data', headers: { cookie: cookies.hannah! } });
+    for (let i = 0; i < 120; i++) expect((await run()).statusCode).toBe(404);
+    const limited = await run();
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json().error.code).toBe('rate_limited');
+    expect((await app.inject({ url: '/api/joined-tables/missing/data', headers: { cookie: cookies.maria! } })).statusCode).toBe(404);
+  });
 });
 
 describe('GraphQL API', () => {

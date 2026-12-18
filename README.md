@@ -518,7 +518,8 @@ name or an existing role uses the ID `finance` or `operations`. Free the conflic
     6 objects and 50 columns. Each joined object can be required ("only rows that have one") and filtered.
   - A live preview shows the rows as you build the table. Everyone reads only the records and fields their role and
     sharing rules let them see; people who cannot read one of the table's objects cannot open it.
-  - Joined tables are deployed from sandboxes like reports.
+  - Joined tables are deployed from sandboxes like reports. Each user can run joined tables (previews included) 120
+    times a minute.
 - **GraphQL API**: `POST /api/graphql` answers read-only GraphQL queries over every object and joined table the
   signed-in user can read. Setup → _GraphQL API_ has an explorer with examples and the list of root fields.
   - Each object has `<object>(id)` and `<object>_list(filter, q, sort, page, pageSize)`. Lookup fields return the
