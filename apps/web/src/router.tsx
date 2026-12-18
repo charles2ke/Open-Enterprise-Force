@@ -42,6 +42,9 @@ const SetupLayout = lazy(() => import('./pages/setup/SetupLayout.tsx'));
 const SetupIndex = lazy(() => import('./pages/setup/SetupLayout.tsx').then((m) => ({ default: m.SetupIndex })));
 const SetupObjects = lazy(() => import('./pages/setup/Objects.tsx'));
 const SetupObjectDetail = lazy(() => import('./pages/setup/ObjectDetail.tsx'));
+const SetupJoinedTables = lazy(() => import('./pages/setup/JoinedTables.tsx'));
+const SetupJoinedTableEditor = lazy(() => import('./pages/setup/JoinedTables.tsx').then((m) => ({ default: m.JoinedTableEditor })));
+const SetupGraphql = lazy(() => import('./pages/setup/Graphql.tsx'));
 const SetupUsers = lazy(() => import('./pages/setup/Users.tsx'));
 const SetupRoles = lazy(() => import('./pages/setup/Roles.tsx'));
 const SetupSharing = lazy(() => import('./pages/setup/Sharing.tsx'));
@@ -98,6 +101,9 @@ export const router = createBrowserRouter([
               { index: true, element: page(SetupIndex) },
               { path: 'objects', element: page(SetupObjects) },
               { path: 'objects/:api', element: page(SetupObjectDetail) },
+              { path: 'joined-tables', element: page(SetupJoinedTables) },
+              { path: 'joined-tables/:id', element: page(SetupJoinedTableEditor) },
+              { path: 'graphql', element: page(SetupGraphql) },
               { path: 'users', element: page(SetupUsers) },
               { path: 'roles', element: page(SetupRoles) },
               { path: 'sharing', element: page(SetupSharing) },

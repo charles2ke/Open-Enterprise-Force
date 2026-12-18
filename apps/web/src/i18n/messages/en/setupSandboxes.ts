@@ -117,6 +117,7 @@ export default {
       dashboard: 'Dashboard',
       role: 'Role',
       sharing_rule: 'Sharing rule',
+      joined_table: 'Joined table',
     },
     statuses: {
       new: 'New',

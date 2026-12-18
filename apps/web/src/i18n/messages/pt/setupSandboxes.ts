@@ -107,6 +107,7 @@ export default {
       dashboard: 'Painel',
       role: 'Função',
       sharing_rule: 'Regra de compartilhamento',
+      joined_table: 'Tabela combinada',
     },
     statuses: {
       new: 'Novo',

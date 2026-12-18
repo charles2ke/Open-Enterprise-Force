@@ -60,6 +60,9 @@ export function joinedColumnField(def: ObjectDef, field: string): FieldDef | und
   }
 }
 
+/** Default heading of a column: the field label, prefixed with the object's unless it already names it (e.g. "Account Name"). */
+export const joinedColumnLabel = (def: ObjectDef, field: FieldDef): string => (field.label.toLowerCase().startsWith(def.label.toLowerCase()) ? field.label : `${def.label} ${field.label}`);
+
 export const joinedColumnKey = (c: Pick<JoinedTableColumn, 'source' | 'field'>): string => `${c.source}_${c.field}`;
 
 /**
@@ -246,7 +249,7 @@ export class JoinedTableService {
       const field = joinedColumnField(def, c.field);
       // Columns of deleted fields disappear, as do fields hidden from the user.
       if (!field || !canSeeField(principal, def.apiName, field)) continue;
-      columns.push({ key: joinedColumnKey(c), label: c.label || `${def.label} ${field.label}`, source: c.source, object: def.apiName, field, index });
+      columns.push({ key: joinedColumnKey(c), label: c.label || joinedColumnLabel(def, field), source: c.source, object: def.apiName, field, index });
     }
 
     const pageSize = clamp(Math.floor(opts.pageSize ?? 50), 1, 500);

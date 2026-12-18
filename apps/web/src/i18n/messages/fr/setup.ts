@@ -27,6 +27,8 @@ export default {
     runs: 'Historique des exécutions',
     agents: 'Agents',
     sandboxes: 'Sandbox',
+    joinedTables: 'Tables jointes',
+    graphql: 'API GraphQL',
   },
   noAccess: {
     title: 'Vous n’avez pas accès à cette zone',

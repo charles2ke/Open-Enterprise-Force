@@ -111,6 +111,7 @@ export default {
       dashboard: 'Tableau de bord',
       role: 'Rôle',
       sharing_rule: 'Règle de partage',
+      joined_table: 'Table jointe',
     },
     statuses: {
       new: 'Nouveau',

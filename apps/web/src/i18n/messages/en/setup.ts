@@ -33,6 +33,10 @@ export default {
     runs: 'Run History',
     agents: 'Agents',
     sandboxes: 'Sandboxes',
+    /** Setup page for tables that join several objects into one. */
+    joinedTables: 'Joined Tables',
+    /** Setup page for the GraphQL API explorer. */
+    graphql: 'GraphQL API',
   },
   noAccess: {
     title: 'You don’t have access to this area',

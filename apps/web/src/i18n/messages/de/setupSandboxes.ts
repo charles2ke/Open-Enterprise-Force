@@ -105,6 +105,7 @@ export default {
       dashboard: 'Dashboard',
       role: 'Rolle',
       sharing_rule: 'Freigaberegel',
+      joined_table: 'Verknüpfte Tabelle',
     },
     statuses: {
       new: 'Neu',

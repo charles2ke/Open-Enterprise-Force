@@ -106,6 +106,7 @@ export default {
       dashboard: 'ダッシュボード',
       role: 'ロール',
       sharing_rule: '共有ルール',
+      joined_table: '結合テーブル',
     },
     statuses: {
       new: '新規',
