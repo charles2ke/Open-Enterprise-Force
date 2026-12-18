@@ -48,6 +48,7 @@ export const TABLES = [
   'shared_inbox_members',
   'inbox_conversations',
   'inbox_messages',
+  'joined_tables',
   'schema_migrations',
 ] as const;
 
@@ -588,6 +589,20 @@ const MIGRATIONS: Migration[] = [
       `ALTER TABLE attachments ADD COLUMN storage TEXT NOT NULL DEFAULT 'database'`,
       `ALTER TABLE attachments ADD COLUMN storage_key TEXT`,
       `CREATE INDEX idx_attachments_storage_key ON attachments (storage_key)`,
+    ],
+  },
+  {
+    // Joined tables: denormalized views that join several objects (see analytics/joined-tables.ts).
+    version: 7,
+    statements: () => [
+      `CREATE TABLE joined_tables (
+        id TEXT PRIMARY KEY,
+        api_name TEXT NOT NULL UNIQUE,
+        definition TEXT NOT NULL,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
     ],
   },
 ];

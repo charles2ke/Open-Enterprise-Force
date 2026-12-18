@@ -609,6 +609,82 @@ export interface ReportDef {
   updatedAt: string;
 }
 
+/**
+ * One object in a joined table. The first source is the base; each other source joins an earlier one through a lookup
+ * field: `parent` follows a lookup on the earlier source to the record it points at, `child` brings in the records
+ * whose lookup points at the earlier source (one row per child, which denormalizes the parent's values).
+ */
+export interface JoinedTableSource {
+  /** Short name of the source, unique in the table; column keys are `<alias>_<field>`. */
+  alias: string;
+  object: string;
+  join?: {
+    /** Alias of an earlier source. */
+    from: string;
+    /** The lookup field: on the earlier source for `parent` joins, on this source for `child` joins. */
+    field: string;
+    direction: 'parent' | 'child';
+    /** Keep only rows that have a matching record (an inner join); otherwise the source's columns are blank. */
+    required?: boolean;
+  } | null;
+  /** Which of the object's records take part. */
+  filters?: FilterGroup | null;
+}
+
+export interface JoinedTableColumn {
+  /** Alias of the source the value comes from. */
+  source: string;
+  /** Field API name, or a system field such as `name`, `owner_id` or `created_at`. */
+  field: string;
+  /** Column heading; defaults to the field label. */
+  label?: string;
+}
+
+/** A denormalized table that joins several objects into one set of rows. */
+export interface JoinedTableDef {
+  id: string;
+  /** Unique name used by the GraphQL API (`table_<apiName>`). */
+  apiName: string;
+  name: string;
+  description: string;
+  sources: JoinedTableSource[];
+  columns: JoinedTableColumn[];
+  /** Default order, by column key. */
+  sort: { column: string; dir: 'asc' | 'desc' } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type JoinedTableInput = Omit<JoinedTableDef, 'id' | 'createdAt' | 'updatedAt'>;
+
+/** A column of a joined table as the requesting user sees it. */
+export interface JoinedTableColumnInfo {
+  key: string;
+  label: string;
+  source: string;
+  object: string;
+  /** The field's definition (system fields get one too), for formatting values. */
+  field: FieldDef;
+}
+
+export interface JoinedTableRow {
+  /** Record id of each source in this row (null when a join found no record). */
+  ids: Record<string, string | null>;
+  /** Values by column key. */
+  values: Record<string, unknown>;
+}
+
+export interface JoinedTableResult {
+  table: JoinedTableDef;
+  /** Columns hidden from the user by field permissions are left out. */
+  columns: JoinedTableColumnInfo[];
+  rows: JoinedTableRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  refs: RefMap;
+}
+
 export interface ReportRow {
   key: string | null;
   label: string;
@@ -1238,6 +1314,7 @@ export type DeployComponentType =
   | 'agent'
   | 'report'
   | 'dashboard'
+  | 'joined_table'
   | 'role'
   | 'sharing_rule';
 export type DeployComponentStatus = 'new' | 'changed' | 'unchanged' | 'production_only';

@@ -11,6 +11,7 @@ import { analyticsRoutes } from './routes/analytics.ts';
 import { authRoutes } from './routes/auth.ts';
 import { automationRoutes } from './routes/automation.ts';
 import { emailToolRoutes } from './routes/email-tools.ts';
+import { graphqlRoutes } from './routes/graphql.ts';
 import { inboxRoutes } from './routes/inboxes.ts';
 import { sessionCookieName } from './routes/http.ts';
 import { integrationRoutes } from './routes/integrations.ts';
@@ -277,6 +278,7 @@ export async function buildApp(target: Platform | Services, opts: AppOptions = {
   automationRoutes(app, s);
   aiRoutes(app, s);
   analyticsRoutes(app, s);
+  graphqlRoutes(app, s);
   publicRoutes(app, s);
   integrationRoutes(app, s, platform);
   emailToolRoutes(app, s);

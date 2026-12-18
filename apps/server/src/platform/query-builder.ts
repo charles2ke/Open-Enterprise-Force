@@ -49,17 +49,19 @@ export function kindOf(f: FieldDef): FieldKind {
   }
 }
 
-export function fieldExpr(db: Pick<Db, 'dialect'>, def: ObjectDef, fieldName: string): FieldExpr {
+/** SQL expression for a field of the `records` row, or of the rows under another alias (`table`), e.g. in joins. */
+export function fieldExpr(db: Pick<Db, 'dialect'>, def: ObjectDef, fieldName: string, table = 'records'): FieldExpr {
   const columnKind = COLUMN_FIELDS[fieldName];
   if (columnKind) {
-    const col = `records.${fieldName}`;
+    const col = `${table}.${fieldName}`;
     return { expr: col, textExpr: col, kind: columnKind };
   }
   const field = def.fields.find((f) => f.apiName === fieldName);
   if (!field) throw badRequest(`Unknown field "${fieldName}" on ${def.label}`);
-  const text = jsonText(db, field.apiName, 'records.data');
+  const data = `${table}.data`;
+  const text = jsonText(db, field.apiName, data);
   const kind = kindOf(field);
-  const expr = kind === 'number' ? jsonNumber(db, field.apiName, 'records.data') : kind === 'bool' ? jsonBool(db, field.apiName, 'records.data') : text;
+  const expr = kind === 'number' ? jsonNumber(db, field.apiName, data) : kind === 'bool' ? jsonBool(db, field.apiName, data) : text;
   return { expr, textExpr: text, kind, field };
 }
 

@@ -61,7 +61,7 @@ export const deploy = z.object({
   components: z
     .array(
       z.object({
-        type: z.enum(['object', 'layout', 'translation', 'app', 'automation', 'approval_process', 'agent', 'report', 'dashboard', 'role', 'sharing_rule']),
+        type: z.enum(['object', 'layout', 'translation', 'app', 'automation', 'approval_process', 'agent', 'report', 'dashboard', 'joined_table', 'role', 'sharing_rule']),
         id: z.string().min(1).max(200),
       }),
     )
@@ -291,6 +291,28 @@ export const report = z.object({
   description: z.string().max(1000).default(''),
   chart: z.enum(['bar', 'column', 'line', 'pie', 'donut', 'kpi', 'table', 'funnel']),
   app: z.string().max(40).nullable().default(null),
+});
+
+const joinedTableSource = z.object({
+  alias: z.string().min(1).max(20),
+  object: apiName,
+  join: z.object({ from: z.string().min(1).max(20), field: apiName, direction: z.enum(['parent', 'child']), required: z.boolean().optional() }).nullable().optional(),
+  filters: filterGroup.nullable().optional(),
+});
+const joinedTableSort = z.object({ column: z.string().min(1).max(100), dir: z.enum(['asc', 'desc']) });
+export const joinedTable = z.object({
+  apiName: z.string().min(1).max(40),
+  name: z.string().min(1).max(120),
+  description: z.string().max(1000).default(''),
+  sources: z.array(joinedTableSource).min(1).max(6),
+  columns: z.array(z.object({ source: z.string().min(1).max(20), field: apiName, label: z.string().max(120).optional() })).min(1).max(50),
+  sort: joinedTableSort.nullable().default(null),
+});
+export const joinedTablePreview = z.object({ table: joinedTable, page: z.number().int().min(1).max(100_000).optional(), pageSize: z.number().int().min(1).max(500).optional() });
+export const graphqlRequest = z.object({
+  query: z.string().min(1).max(20_000),
+  operationName: z.string().max(200).nullable().optional(),
+  variables: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
 export const dashboard = z.object({
