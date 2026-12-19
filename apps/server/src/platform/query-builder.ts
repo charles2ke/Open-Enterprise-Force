@@ -18,15 +18,16 @@ export interface BuildContext {
   now: Date;
 }
 
-const COLUMN_FIELDS: Record<string, FieldKind> = {
-  id: 'text',
-  name: 'text',
-  owner_id: 'text',
-  created_by: 'text',
-  updated_by: 'text',
-  created_at: 'date',
-  updated_at: 'date',
-};
+/** Fields stored in columns of the `records` table rather than in its JSON data. */
+const COLUMN_FIELDS: readonly (readonly [column: string, kind: FieldKind])[] = [
+  ['id', 'text'],
+  ['name', 'text'],
+  ['owner_id', 'text'],
+  ['created_by', 'text'],
+  ['updated_by', 'text'],
+  ['created_at', 'date'],
+  ['updated_at', 'date'],
+];
 
 export function kindOf(f: FieldDef): FieldKind {
   switch (f.type) {
@@ -49,17 +50,20 @@ export function kindOf(f: FieldDef): FieldKind {
   }
 }
 
-export function fieldExpr(db: Pick<Db, 'dialect'>, def: ObjectDef, fieldName: string): FieldExpr {
-  const columnKind = COLUMN_FIELDS[fieldName];
-  if (columnKind) {
-    const col = `records.${fieldName}`;
-    return { expr: col, textExpr: col, kind: columnKind };
+/** SQL expression for a field of the `records` row, or of the rows under another alias (`table`), e.g. in joins. */
+export function fieldExpr(db: Pick<Db, 'dialect'>, def: ObjectDef, fieldName: string, table = 'records'): FieldExpr {
+  // The SQL names the column from the list above, never from `fieldName` itself.
+  const column = COLUMN_FIELDS.find(([name]) => name === fieldName);
+  if (column) {
+    const col = `${table}.${column[0]}`;
+    return { expr: col, textExpr: col, kind: column[1] };
   }
   const field = def.fields.find((f) => f.apiName === fieldName);
   if (!field) throw badRequest(`Unknown field "${fieldName}" on ${def.label}`);
-  const text = jsonText(db, field.apiName, 'records.data');
+  const data = `${table}.data`;
+  const text = jsonText(db, field.apiName, data);
   const kind = kindOf(field);
-  const expr = kind === 'number' ? jsonNumber(db, field.apiName, 'records.data') : kind === 'bool' ? jsonBool(db, field.apiName, 'records.data') : text;
+  const expr = kind === 'number' ? jsonNumber(db, field.apiName, data) : kind === 'bool' ? jsonBool(db, field.apiName, data) : text;
   return { expr, textExpr: text, kind, field };
 }
 

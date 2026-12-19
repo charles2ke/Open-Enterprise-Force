@@ -63,6 +63,7 @@ export const SANDBOX_COPY: Record<Exclude<Table, NotCopied>, 'config' | 'data'> 
   sms_opt_outs: 'data',
   email_templates: 'config',
   email_links: 'data',
+  joined_tables: 'config',
 };
 
 /** Primary-key order used to page through each table (default "id"). */

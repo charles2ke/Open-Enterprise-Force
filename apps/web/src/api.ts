@@ -212,6 +212,11 @@ async function request<T>(method: Method, path: string, body?: unknown, opts: Re
   if (!res.ok) {
     const err = (data as ApiErrorBody | null)?.error;
     if (res.status === 401 && !path.startsWith('/api/auth/')) unauthorizedHandler?.(path);
+    // GraphQL reports invalid queries as `{ errors: [{ message }] }` rather than the usual `{ error }` envelope.
+    const graphqlErrors = (data as { errors?: { message?: string }[] } | null)?.errors;
+    if (!err && Array.isArray(graphqlErrors) && graphqlErrors.length) {
+      throw new ApiError(res.status, 'graphql', graphqlErrors.map((e) => e.message ?? '').join('\n'), data);
+    }
     throw new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? `Request failed (${res.status})`, err?.details);
   }
   return data as T;

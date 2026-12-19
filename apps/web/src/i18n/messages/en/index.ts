@@ -43,6 +43,8 @@ import recordFiles from './recordFiles.ts';
 import mfa from './mfa.ts';
 import emailTemplates from './emailTemplates.ts';
 import setupInboxes from './setupInboxes.ts';
+import setupJoinedTables from './setupJoinedTables.ts';
+import setupGraphql from './setupGraphql.ts';
 import inbox from './inbox.ts';
 import operator from './operator.ts';
 
@@ -93,6 +95,8 @@ export default {
   mfa,
   emailTemplates,
   setupInboxes,
+  setupJoinedTables,
+  setupGraphql,
   inbox,
   operator,
 };

@@ -1,6 +1,7 @@
 import type { AppDef, DeployComponent, DeployComponentStatus, DeployComponentType, DeploymentRecord, FieldDef, FilterGroup, ObjectDef, RolePermissions } from '@titoforce/shared';
 import type { AgentInput } from '../ai/runtime.ts';
 import type { DashboardInput, ReportInput } from '../analytics/reports.ts';
+import type { JoinedTableInput } from '@titoforce/shared';
 import type { ApprovalProcessInput } from '../automation/approvals.ts';
 import type { AutomationInput } from '../automation/engine.ts';
 import { type Db, parseJson, type Row } from '../db/database.ts';
@@ -13,7 +14,7 @@ import { AppError, badRequest, conflict, nowIso } from '../util.ts';
 import { toParam } from './copy.ts';
 
 /** Display order; deployments apply objects first so everything else can be checked against them. */
-const TYPES: DeployComponentType[] = ['object', 'layout', 'translation', 'app', 'automation', 'approval_process', 'agent', 'report', 'dashboard', 'role', 'sharing_rule'];
+const TYPES: DeployComponentType[] = ['object', 'layout', 'translation', 'app', 'automation', 'approval_process', 'agent', 'report', 'dashboard', 'joined_table', 'role', 'sharing_rule'];
 const TYPE_NAMES: Record<DeployComponentType, string> = {
   object: 'Object',
   layout: 'Page layout',
@@ -24,6 +25,7 @@ const TYPE_NAMES: Record<DeployComponentType, string> = {
   agent: 'Agent',
   report: 'Report',
   dashboard: 'Dashboard',
+  joined_table: 'Joined table',
   role: 'Role',
   sharing_rule: 'Sharing rule',
 };
@@ -127,6 +129,10 @@ async function snapshot(db: Db): Promise<Snapshot> {
       for (const row of await tx.all<Row>('SELECT * FROM reports ORDER BY id')) add(objectBound('report', row));
       for (const row of await tx.all<Row>('SELECT * FROM dashboards ORDER BY id')) {
         add({ type: 'dashboard', id: String(row.id), label: nameIn(row.definition, String(row.id)), object: null, content: canonical(json(row.definition)), row });
+      }
+      for (const row of await tx.all<Row>('SELECT * FROM joined_tables ORDER BY id')) {
+        const content = canonical({ apiName: row.api_name, definition: json(row.definition) });
+        add({ type: 'joined_table', id: String(row.id), label: nameIn(row.definition, String(row.api_name)), object: null, content, row });
       }
       for (const row of await tx.all<Row>('SELECT * FROM roles ORDER BY id')) {
         const content = canonical({ name: row.name, description: row.description, permissions: json(row.permissions) });
@@ -287,6 +293,9 @@ async function check(s: Services, item: DeployItem, labels: () => Promise<Set<st
     case 'dashboard':
       await s.analytics.validateDashboard(def as unknown as DashboardInput);
       return;
+    case 'joined_table':
+      s.joinedTables.validate({ ...(def as unknown as JoinedTableInput), apiName: String(item.row.api_name) });
+      return;
     case 'role': {
       const permissions = json(item.row.permissions) as unknown as RolePermissions;
       checkRole(s.metadata, { id: item.id, name: String(item.row.name), description: String(item.row.description ?? ''), permissions });
@@ -424,6 +433,13 @@ export async function applyDeployment(production: Services, plan: DeploymentPlan
       for (const { item: { id, row } } of ofType('dashboard')) {
         await upsert(tx, 'dashboards', { id, definition: row.definition, created_by: createdBy(row), created_at: now, updated_at: now }, ['created_by', 'created_at']);
       }
+      for (const { item } of ofType('joined_table')) {
+        const { id, row } = item;
+        const taken = await tx.get<{ id: string }>('SELECT id FROM joined_tables WHERE api_name = ? AND id <> ?', [String(row.api_name), id]);
+        if (taken) await attempt(item, () => Promise.reject(badRequest(`production has another joined table named ${String(row.api_name)}`)));
+        const values = { id, api_name: row.api_name, definition: row.definition, created_by: createdBy(row), created_at: now, updated_at: now };
+        await upsert(tx, 'joined_tables', values, ['created_by', 'created_at']);
+      }
       for (const { item: { id, row } } of ofType('role')) {
         await upsert(tx, 'roles', { id, name: row.name, description: row.description ?? '', permissions: row.permissions }, []);
       }
@@ -449,6 +465,7 @@ export async function applyDeployment(production: Services, plan: DeploymentPlan
     await production.metadata.load();
     production.automations.invalidate();
     production.translations.invalidate();
+    production.graphql.invalidate();
     // Outside the deployment's transaction: recalculating uses transactions of its own.
     await recalculate(production, deployed, before);
     return deployed;

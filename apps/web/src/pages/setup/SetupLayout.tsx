@@ -1,6 +1,7 @@
 import type { OrganizationInfo } from '@titoforce/shared';
 import {
   Bot,
+  Braces,
   Database,
   FileText,
   FlaskConical,
@@ -16,6 +17,7 @@ import {
   Share2,
   ShieldCheck,
   Stamp,
+  Table2,
   Users,
   Workflow,
 } from 'lucide-react';
@@ -32,7 +34,14 @@ const admin = (p: Perms) => p.isAdmin;
 const automations = (p: Perms) => p.canManageAutomations;
 
 const GROUPS: { label: MessageKey; items: Section[] }[] = [
-  { label: 'setup.nav.groups.dataModel', items: [{ id: 'objects', label: 'setup.nav.objects', icon: Database, allowed: admin }] },
+  {
+    label: 'setup.nav.groups.dataModel',
+    items: [
+      { id: 'objects', label: 'setup.nav.objects', icon: Database, allowed: admin },
+      { id: 'joined-tables', label: 'setup.nav.joinedTables', icon: Table2, allowed: automations },
+      { id: 'graphql', label: 'setup.nav.graphql', icon: Braces, allowed: automations },
+    ],
+  },
   {
     label: 'setup.nav.groups.usersAccess',
     items: [

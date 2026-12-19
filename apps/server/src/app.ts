@@ -11,6 +11,7 @@ import { analyticsRoutes } from './routes/analytics.ts';
 import { authRoutes } from './routes/auth.ts';
 import { automationRoutes } from './routes/automation.ts';
 import { emailToolRoutes } from './routes/email-tools.ts';
+import { graphqlRoutes } from './routes/graphql.ts';
 import { inboxRoutes } from './routes/inboxes.ts';
 import { sessionCookieName } from './routes/http.ts';
 import { integrationRoutes } from './routes/integrations.ts';
@@ -28,7 +29,7 @@ import { runInTenant, type TenantContext } from './tenancy/context.ts';
 import type { Tenant } from './tenancy/control.ts';
 import { Platform } from './tenancy/platform.ts';
 import { splitOrgPath } from './tenancy/urls.ts';
-import { AppError } from './util.ts';
+import { AppError, RateLimiter } from './util.ts';
 
 /** Content security policy of the web app; WebSocket URLs of the page's own host are allowed for realtime updates. */
 function csp(host: string): string {
@@ -47,6 +48,16 @@ function csp(host: string): string {
     "form-action 'self'",
     "frame-ancestors 'none'",
   ].join('; ');
+}
+
+/** Milliseconds of a route's rate limit window: a number of milliseconds, or text like '1 minute' or '30 seconds'. */
+export function timeWindowMs(window: number | string): number {
+  if (typeof window === 'number') return window;
+  const m = /^\s*(\d+)\s*(ms|milliseconds?|s|seconds?|m|minutes?|h|hours?)\s*$/i.exec(window);
+  if (!m) throw new Error(`Invalid rate limit window: ${window}`);
+  const unit = m[2]!.toLowerCase();
+  const scale = unit.startsWith('ms') || unit.startsWith('milli') ? 1 : unit.startsWith('s') ? 1000 : unit.startsWith('m') ? 60_000 : 3_600_000;
+  return Number(m[1]) * scale;
 }
 
 const mediaType = (contentType: string | undefined) => contentType?.split(';')[0]?.trim().toLowerCase();
@@ -191,16 +202,78 @@ export async function buildApp(target: Platform | Services, opts: AppOptions = {
     return { tenant, services };
   }
 
+  // API rate limits (TITO_RATE_LIMIT, TITO_RATE_LIMIT_ANONYMOUS), kept in memory by each process: requests per minute for
+  // each signed-in user, and for each client IP otherwise (requests that fail to resolve an organization or session
+  // included). Health checks, webhooks (which verify the provider's signature) and routes with `rateLimit: false` are
+  // not limited. Routes can add a stricter limit of their own with `config.rateLimit` (see routes/http.ts).
+  const RATE_WINDOW_MS = 60_000;
+  const userRequests = config.rateLimit.user > 0 ? new RateLimiter(config.rateLimit.user, RATE_WINDOW_MS) : null;
+  const anonymousRequests = config.rateLimit.anonymous > 0 ? new RateLimiter(config.rateLimit.anonymous, RATE_WINDOW_MS) : null;
+  const routeLimiters = new Map<string, RateLimiter>();
+  const routeLimiter = (req: FastifyRequest): RateLimiter | null => {
+    const option = req.routeOptions.config?.rateLimit;
+    if (!option) return null;
+    const id = `${req.method} ${req.routeOptions.url}`;
+    let limiter = routeLimiters.get(id);
+    if (!limiter) routeLimiters.set(id, (limiter = new RateLimiter(option.max, timeWindowMs(option.timeWindow))));
+    return limiter;
+  };
+  /** Counts the request; throws 429 `rate_limited` over a limit. Sets the RateLimit-* headers (and Retry-After). */
+  const applyRateLimit = (req: FastifyRequest, reply: FastifyReply): void => {
+    const route = req.routeOptions.config;
+    if (route?.webhook || route?.rateLimit === false) return;
+    const userId = req.auth?.user.id;
+    // The operator console has no organization session; its few operators share the per-user limit by IP.
+    const operator = !!route?.operator;
+    const key = userId ? `user:${req.tenant?.id ?? ''}:${userId}` : operator ? `operator:${req.ip}` : `ip:${req.ip}`;
+    // The route's own limit is counted first, so requests it refuses do not use up the API-wide limit. The headers
+    // describe the limit that refused the request, else the one closest to refusing.
+    let shown: ReturnType<RateLimiter['take']> | null = null;
+    for (const limiter of [routeLimiter(req), userId || operator ? userRequests : anonymousRequests]) {
+      if (!limiter) continue;
+      const r = limiter.take(key);
+      if (!shown || !r.ok || r.remaining < shown.remaining) shown = r;
+      if (!r.ok) break;
+    }
+    if (!shown) return;
+    const reset = Math.ceil(shown.resetMs / 1000);
+    reply.header('ratelimit-limit', shown.limit);
+    reply.header('ratelimit-remaining', shown.remaining);
+    reply.header('ratelimit-reset', reset);
+    if (!shown.ok) {
+      reply.header('retry-after', Math.max(1, reset));
+      throw new AppError(429, 'rate_limited', 'Too many requests. Please wait a moment and try again.');
+    }
+  };
+  // Invalid route limits fail when the route is registered rather than on its first request.
+  app.addHook('onRoute', (route) => {
+    const option = route.config?.rateLimit;
+    if (option && !(Number.isInteger(option.max) && option.max > 0 && timeWindowMs(option.timeWindow) > 0)) {
+      throw new Error(`Invalid rate limit on ${route.url}`);
+    }
+  });
+  const limited = (req: FastifyRequest, reply: FastifyReply): FastifyError | null => {
+    try {
+      applyRateLimit(req, reply);
+      return null;
+    } catch (err) {
+      return err as FastifyError;
+    }
+  };
+
   // Every API request runs inside its organization's context (see tenancy/context.ts), so `s` reaches the right services.
   // The operator console's API belongs to no organization (see routes/operator.ts).
-  app.addHook('onRequest', (req, _reply, done) => {
-    if (!req.url.startsWith('/api/') || req.routeOptions.url === '/api/health' || req.routeOptions.config?.operator) return done();
+  app.addHook('onRequest', (req, reply, done) => {
+    if (!req.url.startsWith('/api/') || req.routeOptions.url === '/api/health') return done();
+    if (req.routeOptions.config?.operator) return done(limited(req, reply) ?? undefined);
     resolveTenant(req).then(
       (ctx) => {
         req.tenantContext = ctx;
+        const tooMany = limited(req, reply);
+        if (tooMany) return done(tooMany);
         runInTenant(ctx, () => done());
       },
-      (err: FastifyError) => done(err),
+      (err: FastifyError) => done(limited(req, reply) ?? err),
     );
   });
   // Request bodies are read outside that context, so re-enter it before validation and the handler.
@@ -277,6 +350,7 @@ export async function buildApp(target: Platform | Services, opts: AppOptions = {
   automationRoutes(app, s);
   aiRoutes(app, s);
   analyticsRoutes(app, s);
+  graphqlRoutes(app, s);
   publicRoutes(app, s);
   integrationRoutes(app, s, platform);
   emailToolRoutes(app, s);

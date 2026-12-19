@@ -27,6 +27,8 @@ export default {
     runs: '実行履歴',
     agents: 'エージェント',
     sandboxes: 'Sandbox',
+    joinedTables: '結合テーブル',
+    graphql: 'GraphQL API',
   },
   noAccess: {
     title: 'この領域へのアクセス権がありません',

@@ -245,6 +245,38 @@ describe('deploying from a sandbox', () => {
     expect(apps.find((a) => a.id === created.id)).toMatchObject({ dashboardId: dashboard.id });
   });
 
+  it('deploys joined tables, which production then serves over GraphQL', async () => {
+    const definition = {
+      apiName: 'deal_accounts',
+      name: 'Deal accounts',
+      sources: [
+        { alias: 'o', object: 'opportunity' },
+        { alias: 'a', object: 'account', join: { from: 'o', field: 'account', direction: 'parent' } },
+      ],
+      columns: [
+        { source: 'o', field: 'name' },
+        { source: 'a', field: 'name' },
+      ],
+    };
+    const created = await call('sandbox', 'POST', '/api/joined-tables', definition);
+    expect(created.statusCode, created.body).toBe(201);
+    const table = created.json();
+    expect(find(await compare(), 'joined_table', table.id)).toMatchObject({ status: 'new', label: 'Deal accounts' });
+
+    const taken = await call('admin', 'POST', '/api/joined-tables', { ...definition, name: 'Production deals' });
+    expect(taken.statusCode).toBe(201);
+    const conflict = await deploy([{ type: 'joined_table', id: table.id }]);
+    expect(conflict.statusCode).toBe(400);
+    expect(conflict.json().error.message).toBe('Joined table "Deal accounts": production has another joined table named deal_accounts');
+    await call('admin', 'DELETE', `/api/joined-tables/${taken.json().id}`);
+
+    const res = await deploy([{ type: 'joined_table', id: table.id }]);
+    expect(res.statusCode, res.body).toBe(201);
+    const graph = await call('maria', 'POST', '/api/graphql', { query: '{ table_deal_accounts(pageSize: 2) { name rows { o_name a_name } } }' });
+    expect(graph.json()).toMatchObject({ data: { table_deal_accounts: { name: 'Deal accounts' } } });
+    expect(graph.json().data.table_deal_accounts.rows).toHaveLength(2);
+  });
+
   it('refuses deployments that would change field types, select nothing new, or come from the wrong place', async () => {
     expect((await call('sandbox', 'DELETE', '/api/objects/account/fields/region')).statusCode).toBe(200);
     expect((await call('sandbox', 'POST', '/api/objects/account/fields', { label: 'Region', type: 'text' })).statusCode).toBe(201);

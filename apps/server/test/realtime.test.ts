@@ -402,7 +402,8 @@ describe('realtime messages', () => {
       expect(editedBy(await james.next('presence', (m) => !!editedBy(m)))).toBe('*');
 
       maria.send({ type: 'editing', recordId: accountId, field: 'phone' });
-      expect(editedBy(await james.next('presence', (m) => editedBy(m) !== '*'))).toBe('phone');
+      // Earlier presence messages (sent before Maria edited anything) may still be unread, so wait for one naming a field.
+      expect(editedBy(await james.next('presence', (m) => !!editedBy(m) && editedBy(m) !== '*'))).toBe('phone');
     } finally {
       await s.users.upsertRole(rep);
     }

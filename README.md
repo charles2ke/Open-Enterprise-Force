@@ -389,7 +389,7 @@ All screenshots show the demo company. Select one to see it full size.
   - _Developer_ sandboxes copy the configuration and users. _Full copy_ sandboxes also copy every record and its
     history. Refreshing a sandbox copies production again.
   - **Deploy** compares a sandbox with production component by component: objects and fields, page layouts,
-    translations, apps, automations, approval processes, agents, reports, dashboards, roles (with their field
+    translations, apps, automations, approval processes, agents, reports, dashboards, joined tables, roles (with their field
     permissions) and sharing rules. You choose what to copy to production, and every deployment is recorded.
 - **Real-time collaboration**: pages update as soon as someone changes a record, a notification arrives or an
   administrator changes the configuration.
@@ -512,6 +512,24 @@ name or an existing role uses the ID `finance` or `operations`. Free the conflic
 - **Reports**: filter, group by a field or a date interval, then count, sum, average, minimum or maximum.
   - Eight chart types: bar, column, line, pie, donut, KPI, table and funnel.
 - **Dashboards** built from reports. Every app has one on its home page.
+- **Joined tables**: in Setup → _Joined Tables_, join objects (standard or your own) through their lookup fields
+  into one denormalized table, for example opportunities with their account and the account's contacts.
+  - Start from one object, then add parent objects (a lookup on it) or child objects (a lookup pointing at it), up to
+    6 objects and 50 columns. Each joined object can be required ("only rows that have one") and filtered.
+  - A live preview shows the rows as you build the table. Everyone reads only the records and fields their role and
+    sharing rules let them see; people who cannot read one of the table's objects cannot open it.
+  - Joined tables are deployed from sandboxes like reports. Each user can run joined tables (previews included) 120
+    times a minute.
+- **GraphQL API**: `POST /api/graphql` answers read-only GraphQL queries over every object and joined table the
+  signed-in user can read. Setup → _GraphQL API_ has an explorer with examples and the list of root fields.
+  - Each object has `<object>(id)` and `<object>_list(filter, q, sort, page, pageSize)`. Lookup fields return the
+    related record, and child records are reached with `<child>_by_<lookup field>` (for example
+    `contact_by_account` on an account).
+  - Each joined table has `table_<apiName>(page, pageSize, sort)`, which returns `total` and `rows`.
+  - If root names collide, joined tables take precedence over object-by-ID fields, which take precedence over lists.
+    Other fields gain trailing underscores until their names are unique; introspection shows the resulting names.
+  - Mutations are not supported. A query may nest 10 levels deep, load at most 5,000 records and run at most 200
+    lists; pages hold up to 200 records. Each user can send 120 requests a minute.
 
 ### AI agents
 
@@ -604,6 +622,8 @@ take precedence. [`.env.example`](.env.example) documents every server option. T
 | `TITO_SEED_DEMO`                          | `true` unless `NODE_ENV=production`                        | Load the demo company on first start                                                   |
 | `TITO_ADMIN_EMAIL`, `TITO_ADMIN_PASSWORD` | `admin@titoforce.example`, `titoforce` (demo) or generated | First administrator, created on first start only. A generated password is printed once |
 | `TITO_TRUST_PROXY`                        | `false`                                                    | Set to `true` only when direct server access is blocked and trusted proxies overwrite client-supplied forwarding headers |
+| `TITO_RATE_LIMIT`                         | `600`                                                      | API requests allowed per signed-in user per minute. `0` turns the limit off            |
+| `TITO_RATE_LIMIT_ANONYMOUS`               | `120`                                                      | API requests allowed per client IP per minute without a session, sign-in included. `0` turns the limit off |
 | `TITO_PUBLIC_URL`                         | the address of each request                                | Public address of titoForce, such as `https://crm.example.com`, used in single sign-on URLs. With several organizations, the default organization's address: see [Organizations](#organizations) |
 | `TITO_SECRET_KEY`                         | none                                                       | Encrypts two-factor secrets and SSO client secrets stored in the database. Keep it stable: changing or removing it makes stored secrets unreadable |
 | `TITO_ALLOW_SIGNUP`                       | `false`                                                    | Let anyone create an organization on the sign-up page                                  |
@@ -942,9 +962,9 @@ apps/
     src/routes/      HTTP API routes, and the WebSocket for real-time updates
     src/platform/    metadata, records, query builder, users and roles, sharing rules, two-factor
                      authentication, single sign-on (OIDC, SAML), list views, page layouts, translations,
-                     CSV import, notifications, real-time updates
+                     CSV import, notifications, real-time updates, read-only GraphQL API
     src/automation/  automation engine, actions, approval processes
-    src/analytics/   reports, dashboards
+    src/analytics/   reports, dashboards, joined tables
     src/ai/          agent runtime, tools, providers (OpenAI-compatible, Anthropic, AWS Ergo), offline rules engine
     src/modules/     lead conversion, forecast, org chart, web forms, financial statements
     src/integrations/ email (Gmail, Microsoft Graph, IMAP/SMTP), templates, open and click tracking, shared inboxes,
@@ -965,6 +985,10 @@ e2e/        Playwright end-to-end tests
   and object and field definitions live in metadata tables.
   - The query builder compiles filters, sorting, search and aggregates into SQL for each database dialect.
   - Formula and roll-up fields are calculated by the platform.
+  - Joined tables compile to one SQL query that joins `records` to itself, with each object's sharing and filters
+    applied in the join. The GraphQL schema is generated from the metadata for each user. Lookups are loaded in
+    batches; each list, including a child relation on each parent record, is one database query, which is what the
+    limit of 200 lists counts.
 - **Every write goes through one service.** People, automations, approvals and agents all use it, so validation,
   security, field history, automations and timeline entries apply the same way everywhere.
   - An update can name the version it started from (`expectedUpdatedAt`). If someone has changed the same fields
@@ -1053,6 +1077,13 @@ npm run e2e         # builds the web app, then runs Playwright against a fresh d
 - **Cross-origin requests**, from the mobile apps for example, are only allowed from the origins in
   `TITO_CORS_ORIGINS`, and only with bearer tokens: the server never allows cookies cross-origin.
 - **Rate limits** are kept in memory by each server process:
+  - Every API request: 600 per signed-in user and 120 per client IP without a session, per minute (see
+    `TITO_RATE_LIMIT` and `TITO_RATE_LIMIT_ANONYMOUS`). Operator console requests use the per-user limit, keyed by
+    client IP. Health checks, inbound webhooks and email tracking are not limited. Responses carry
+    `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` (seconds) headers; refused requests get a 429 with
+    `Retry-After` and the error code `rate_limited`.
+  - Some routes have a lower limit of their own, on top of the API-wide one: two-factor status (60 per minute),
+    two-factor setup (10 per minute) and sharing-rule deletion (30 per minute), per user.
   - Sign-in: 10 failures per account and 50 per client IP in 15 minutes.
   - Operator console sign-in: 10 failures per account and 20 per client IP in 15 minutes.
   - Two-factor codes, and passwords that confirm two-factor changes: 5 failures per user in 15 minutes.
@@ -1112,6 +1143,7 @@ titoForce covers the core of each product area but none of these products in ful
   - Real-time updates only reach people connected to the same server process. Running several processes would
     need a shared message bus.
   - Deployments add and update components in production but never delete them, and they cannot be undone.
+  - The GraphQL API is read-only, and joined tables cannot be used as the source of reports or dashboards.
   - Only the default organization can use the server's SMTP relay and phone number. The mailboxes and calendars of
     other organizations only sync while the organization is in use (see [Organizations](#organizations)).
 - **Mobile**: offline data, push notifications, app store releases, and single sign-on in the iOS and Android apps.

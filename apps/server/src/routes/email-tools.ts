@@ -47,7 +47,8 @@ export function emailToolRoutes(app: FastifyInstance, s: Services): void {
   app.get(
     '/api/t/o/:token',
     {
-      config: { public: true },
+      // Exempt from the API-wide limit: recipients behind one mail proxy share an IP; `counting` limits these instead.
+      config: { public: true, rateLimit: false },
       onSend: async (_req, reply, payload) => {
         reply.header('cache-control', 'no-store, no-cache, must-revalidate, max-age=0').header('pragma', 'no-cache');
         return payload;
@@ -63,7 +64,7 @@ export function emailToolRoutes(app: FastifyInstance, s: Services): void {
   app.get(
     '/api/t/c/:token',
     {
-      config: { public: true },
+      config: { public: true, rateLimit: false },
       onSend: async (_req, reply, payload) => {
         reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer');
         return payload;

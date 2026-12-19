@@ -88,6 +88,8 @@ export interface Config {
   secureCookies: boolean;
   /** Trust X-Forwarded-* headers (client IPs for rate limiting) when running behind a reverse proxy. */
   trustProxy: boolean;
+  /** API requests allowed per minute for each signed-in user, and for each client IP without a session; 0 disables. */
+  rateLimit: { user: number; anonymous: number };
   logLevel: string;
   /** External base URL of the organization, for single sign-on redirect URLs; the request's address when unset. */
   publicUrl: string | null;
@@ -95,6 +97,13 @@ export interface Config {
   secretKey: string | null;
   ai: AiConfig;
   integrations: IntegrationsConfig;
+}
+
+/** A requests-per-minute setting: a whole number of at least 0 (0 turns the limit off), or the default. */
+function rateLimitOf(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
 /** Loads the repository-root .env file, if any. Variables already set in the environment win. */
@@ -341,6 +350,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webDist: resolve(import.meta.dirname, '../../..', env.TITO_WEB_DIST ?? 'apps/web/dist'),
     secureCookies: env.NODE_ENV === 'production' && env.TITO_INSECURE_COOKIES !== 'true',
     trustProxy: env.TITO_TRUST_PROXY === 'true',
+    rateLimit: { user: rateLimitOf(env.TITO_RATE_LIMIT, 600), anonymous: rateLimitOf(env.TITO_RATE_LIMIT_ANONYMOUS, 120) },
     logLevel: env.TITO_LOG_LEVEL ?? 'info',
     publicUrl: publicUrl(env.TITO_PUBLIC_URL),
     secretKey: env.TITO_SECRET_KEY || null,

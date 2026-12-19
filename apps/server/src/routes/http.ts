@@ -35,6 +35,11 @@ declare module 'fastify' {
     webhook?: boolean;
     /** Operator console API: served outside every organization and authenticated by the operator session instead. */
     operator?: boolean;
+    /**
+     * Rate limit of this route, counted like the API-wide limit (per signed-in user, else per client IP) and on top of
+     * it; `timeWindow` is in milliseconds or like '1 minute'. `false` exempts the route from the API-wide limit.
+     */
+    rateLimit?: false | { max: number; timeWindow: number | string };
   }
 }
 

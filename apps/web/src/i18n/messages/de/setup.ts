@@ -27,6 +27,8 @@ export default {
     runs: 'Ausführungsverlauf',
     agents: 'Agenten',
     sandboxes: 'Sandboxes',
+    joinedTables: 'Verknüpfte Tabellen',
+    graphql: 'GraphQL-API',
   },
   noAccess: {
     title: 'Sie haben keinen Zugriff auf diesen Bereich',

@@ -1,5 +1,6 @@
 import type { AwsCredentialsProvider } from './ai/providers/bedrock-auth.ts';
 import { AgentService } from './ai/runtime.ts';
+import { JoinedTableService } from './analytics/joined-tables.ts';
 import { AnalyticsService } from './analytics/reports.ts';
 import { ActionExecutor } from './automation/actions.ts';
 import { ApprovalService } from './automation/approvals.ts';
@@ -17,6 +18,7 @@ import { SalesService } from './modules/sales.ts';
 import { ChallengeStore } from './platform/challenges.ts';
 import { EventBus, JobQueue } from './platform/events.ts';
 import { assertObjectChangeAllowed } from './platform/field-security.ts';
+import { GraphqlService } from './platform/graphql.ts';
 import { LayoutService } from './platform/layouts.ts';
 import { MetadataService } from './platform/metadata.ts';
 import { MfaService } from './platform/mfa.ts';
@@ -53,6 +55,8 @@ export interface Services {
   automations: AutomationService;
   approvals: ApprovalService;
   analytics: AnalyticsService;
+  joinedTables: JoinedTableService;
+  graphql: GraphqlService;
   views: ListViewService;
   apps: AppService;
   layouts: LayoutService;
@@ -132,12 +136,16 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   // Registers itself as the executor's approval submitter.
   const approvals = new ApprovalService(db, metadata, records, users, notifications, executor, events);
   const analytics = new AnalyticsService(db, metadata, records);
+  const joinedTables = new JoinedTableService(db, metadata, records);
+  const graphql = new GraphqlService(db, metadata, records, joinedTables);
+  joinedTables.onChange = () => graphql.invalidate();
   const views = new ListViewService(db, metadata);
   const apps = new AppService(db, metadata);
   const layouts = new LayoutService(db, metadata, users);
   const translations = new TranslationService(db, metadata, apps, layouts);
   metadata.onChange = () => {
     translations.invalidate();
+    graphql.invalidate();
     realtime.metadataChanged();
   };
   apps.onChange = () => realtime.metadataChanged();
@@ -176,6 +184,8 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
     automations,
     approvals,
     analytics,
+    joinedTables,
+    graphql,
     views,
     apps,
     layouts,
