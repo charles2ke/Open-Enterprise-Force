@@ -22,7 +22,8 @@ function useJoinedTables() {
 
 /** The GraphQL query that reads a joined table, for the editor and the explorer. */
 export function tableQuery(apiName: string, keys: string[]): string {
-  return `{\n  table_${apiName}(pageSize: 10) {\n    total\n    rows {\n${keys.map((k) => `      ${k}`).join('\n')}\n    }\n  }\n}`;
+  const selections = keys.length ? keys : ['ids { source id }'];
+  return `{\n  table_${apiName}(pageSize: 10) {\n    total\n    rows {\n${selections.map((k) => `      ${k}`).join('\n')}\n    }\n  }\n}`;
 }
 
 const explorerLink = (query: string) => `/setup/graphql?query=${encodeURIComponent(query)}`;
@@ -30,17 +31,18 @@ const explorerLink = (query: string) => `/setup/graphql?query=${encodeURICompone
 const columnKey = (c: Pick<JoinedTableColumn, 'source' | 'field'>) => `${c.source}_${c.field}`;
 
 /** Lookups and user fields become `{ id name }` objects in GraphQL, so the snippet selects their name. */
-function graphqlSelection(def: ObjectDef | undefined, c: JoinedTableColumn): string {
-  const field = def ? columnFields(def).find((f) => f.apiName === c.field) : undefined;
-  return field && (field.type === 'lookup' || field.type === 'user') ? `${columnKey(c)} { name }` : columnKey(c);
+function graphqlSelection(def: ObjectDef | undefined, c: JoinedTableColumn): string[] {
+  const field = def ? columnFields(def).find((f) => f.apiName === c.field) ?? def.fields.find((f) => f.apiName === c.field) : undefined;
+  if (!field) return [];
+  return [field.type === 'lookup' || field.type === 'user' ? `${columnKey(c)} { name }` : columnKey(c)];
 }
 
 /** Fields a column can show: the record name, the object's fields, then the system fields. */
 function columnFields(def: ObjectDef): FieldDef[] {
-  const nameLabel = def.fields.find((f) => f.apiName === def.nameField)?.label ?? t('common.name');
+  const nameLabel = def.nameTemplate ? t('common.name') : def.fields.find((f) => f.apiName === def.nameField)?.label ?? t('common.name');
   return [
     { apiName: 'name', label: nameLabel, type: 'text' },
-    ...def.fields.filter((f) => f.apiName !== 'name' && f.apiName !== def.nameField),
+    ...def.fields.filter((f) => f.apiName !== 'name' && (def.nameTemplate || f.apiName !== def.nameField)),
     { apiName: 'owner_id', label: t('common.owner'), type: 'user' },
     { apiName: 'created_by', label: t('common.createdBy'), type: 'user' },
     { apiName: 'created_at', label: t('common.created'), type: 'datetime' },
@@ -267,7 +269,7 @@ function Editor({ table }: { table: JoinedTableDef | null }) {
     const fieldLabel = field?.label ?? c.field;
     return c.label ?? (fieldLabel.toLowerCase().startsWith(objectLabel.toLowerCase()) ? fieldLabel : `${objectLabel} ${fieldLabel}`);
   };
-  const query = tableQuery(apiName || 'my_table', draft.columns.map((c) => graphqlSelection(defOf(draft.sources.find((s) => s.alias === c.source)?.object ?? ''), c)));
+  const query = tableQuery(apiName || 'my_table', draft.columns.flatMap((c) => graphqlSelection(defOf(draft.sources.find((s) => s.alias === c.source)?.object ?? ''), c)));
   const canSave = !!draft.name.trim() && !!apiName && !apiError && draft.sources.length > 0 && draft.columns.length > 0;
 
   return (
@@ -503,7 +505,7 @@ function TableRow({ table, objects }: { table: JoinedTableDef; objects: ObjectDe
   const defOf = (alias: string) => objects.find((o) => o.apiName === table.sources.find((s) => s.alias === alias)?.object);
   const query = tableQuery(
     table.apiName,
-    table.columns.map((c) => graphqlSelection(defOf(c.source), c)),
+    table.columns.flatMap((c) => graphqlSelection(defOf(c.source), c)),
   );
   return (
     <tr className="hover:bg-slate-50/70">

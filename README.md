@@ -526,6 +526,8 @@ name or an existing role uses the ID `finance` or `operations`. Free the conflic
     related record, and child records are reached with `<child>_by_<lookup field>` (for example
     `contact_by_account` on an account).
   - Each joined table has `table_<apiName>(page, pageSize, sort)`, which returns `total` and `rows`.
+  - If root names collide, joined tables take precedence over object-by-ID fields, which take precedence over lists.
+    Other fields gain trailing underscores until their names are unique; introspection shows the resulting names.
   - Mutations are not supported. A query may nest 10 levels deep, load at most 5,000 records and run at most 200
     lists; pages hold up to 200 records. Each user can send 120 requests a minute.
 

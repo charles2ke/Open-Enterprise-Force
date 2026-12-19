@@ -336,6 +336,121 @@ describe('GraphQL API', () => {
     expect(intro.body.data!.__schema.queryType.fields.map((f: { name: string }) => f.name)).toContain('account_list');
   });
 
+  it('reserves the shared record budget before dispatching concurrent lists and tables', async () => {
+    const table = await s.joinedTables.create({ ...timeOff, apiName: 'budget_table' }, null);
+    await s.graphql.schemaFor(system);
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    const query = vi.spyOn(s.records, 'query').mockImplementation(async () => {
+      await gate;
+      return { records: [], refs: {}, total: 0, page: 1, pageSize: 200 };
+    });
+    const run = vi.spyOn(s.joinedTables, 'run').mockImplementation(async () => {
+      await gate;
+      return { table, columns: [], rows: [], refs: {}, total: 0, page: 1, pageSize: 200 };
+    });
+    try {
+      const request = s.graphql.execute(system, {
+        query: `{ ${Array.from({ length: 24 }, (_, i) => `l${i}: account_list(pageSize: 200) { total }`).join(' ')}
+          t: table_budget_table(pageSize: 200) { total }
+          overflow: account_list(pageSize: 200) { total } }`,
+      });
+      await vi.waitFor(() => {
+        expect(query).toHaveBeenCalledTimes(24);
+        expect(run).toHaveBeenCalledTimes(1);
+      });
+      unblock();
+      const result = await request;
+      expect(result.body.errors?.some((e) => e.extensions.code === 'query_too_large')).toBe(true);
+      expect(query).toHaveBeenCalledTimes(24);
+    } finally {
+      unblock();
+      query.mockRestore();
+      run.mockRestore();
+      await s.joinedTables.delete(table.id);
+    }
+  });
+
+  it('reserves capacity for lookup batches before issuing their database queries', async () => {
+    const account = (await s.records.query(system, 'account', { pageSize: 1 })).records[0]!;
+    await s.graphql.schemaFor(system);
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    const query = vi.spyOn(s.records, 'query').mockImplementation(async () => {
+      await gate;
+      return { records: [], refs: {}, total: 0, page: 1, pageSize: 200 };
+    });
+    const all = vi.spyOn(s.db, 'all');
+    try {
+      const request = s.graphql.execute(system, {
+        query: `{ one: account(id: "${account.id}") { id } ${Array.from({ length: 25 }, (_, i) => `l${i}: account_list(pageSize: 200) { total }`).join(' ')} }`,
+      });
+      await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(25));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      unblock();
+      const result = await request;
+      expect(result.body.errors?.some((e) => e.extensions.code === 'query_too_large')).toBe(true);
+      expect(all.mock.calls.some(([sql]) => sql.startsWith('SELECT id, object_api_name FROM records'))).toBe(false);
+    } finally {
+      unblock();
+      query.mockRestore();
+      all.mockRestore();
+    }
+  });
+
+  it('releases unused reservation capacity for nested lists', async () => {
+    const account = (await s.records.query(system, 'account', { pageSize: 1 })).records[0]!;
+    const query = vi.spyOn(s.records, 'query').mockImplementation(async (_principal, object) => ({
+      records: object === 'account' ? [account] : [], refs: {}, total: 0, page: 1, pageSize: 200,
+    }));
+    try {
+      const result = await s.graphql.execute(system, {
+        query: `{ account_list(pageSize: 200) { records { ${Array.from({ length: 25 }, (_, i) => `l${i}: contact_by_account(pageSize: 199) { total }`).join(' ')} } } }`,
+      });
+      expect(result.body.errors).toBeUndefined();
+      expect(query).toHaveBeenCalledTimes(26);
+    } finally {
+      query.mockRestore();
+    }
+  });
+
+  it('keeps declared fields when generated aliases would collide', async () => {
+    await s.metadata.createCustomObject({ apiName: 'field_collision', label: 'Field collision' });
+    try {
+      await s.metadata.addField('field_collision', { apiName: 'owner', label: 'Owner text', type: 'text' });
+      await s.metadata.addField('field_collision', { apiName: 'account', label: 'Account', type: 'lookup', referenceTo: 'account' });
+      await s.metadata.addField('field_collision', { apiName: 'account_id', label: 'Account text', type: 'text' });
+      const rec = await s.records.create(system, 'field_collision', { name: 'Example', owner: 'Text owner', account_id: 'Text account' });
+      const result = await s.graphql.execute(system, { query: `{ field_collision(id: "${rec.id}") { owner account_id } }` });
+      expect(result.body.errors).toBeUndefined();
+      expect(result.body.data?.field_collision).toMatchObject({ owner: 'Text owner', account_id: 'Text account' });
+    } finally {
+      await s.metadata.deleteObject('field_collision');
+    }
+  });
+
+  it('exposes every root field when object, list and table names collide', async () => {
+    await s.metadata.createCustomObject({ apiName: 'account_list', label: 'Account list object' });
+    await s.metadata.createCustomObject({ apiName: 'table_sales', label: 'Table sales object' });
+    const table = await s.joinedTables.create({ apiName: 'sales', name: 'Sales', description: '', sort: null, sources: [{ alias: 'a', object: 'account' }], columns: [{ source: 'a', field: 'name' }] }, null);
+    try {
+      const first = await s.records.create(system, 'account_list', { name: 'First' });
+      const second = await s.records.create(system, 'table_sales', { name: 'Second' });
+      const result = await s.graphql.execute(system, {
+        query: `{ account_list(id: "${first.id}") { name } account_list_ { total } table_sales { total } table_sales_(id: "${second.id}") { name } }`,
+      });
+      expect(result.body.errors).toBeUndefined();
+      expect(result.body.data?.account_list).toMatchObject({ name: 'First' });
+      expect(result.body.data?.account_list_).toHaveProperty('total');
+      expect(result.body.data?.table_sales).toHaveProperty('total');
+      expect(result.body.data?.table_sales_).toMatchObject({ name: 'Second' });
+    } finally {
+      await s.joinedTables.delete(table.id);
+      await s.metadata.deleteObject('account_list');
+      await s.metadata.deleteObject('table_sales');
+    }
+  });
+
   it('reports access errors from resolvers and hides other failures', async () => {
     const res = await gql('maria', '{ opportunity_list(sort: { field: "nope", dir: asc }) { total } }');
     expect(res.status).toBe(200);

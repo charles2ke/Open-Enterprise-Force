@@ -173,9 +173,10 @@ function depthOf(doc: DocumentNode): number {
 
 const budgetError = (what: string) => new AppError(400, 'query_too_large', `The query ${what}; ask for fewer records or use smaller pages`);
 
-function countRecords(ctx: Context, n: number): void {
+function reserveRecords(ctx: Context, n: number): (loaded: number) => void {
+  if (ctx.loaded + n > GRAPHQL_RECORD_BUDGET) throw budgetError(`loads more than ${GRAPHQL_RECORD_BUDGET} records`);
   ctx.loaded += n;
-  if (ctx.loaded > GRAPHQL_RECORD_BUDGET) throw budgetError(`loads more than ${GRAPHQL_RECORD_BUDGET} records`);
+  return (loaded) => { ctx.loaded -= n - loaded; };
 }
 
 function countQuery(ctx: Context): void {
@@ -255,22 +256,26 @@ export class GraphqlService {
   private async loadRecords(ctx: Context, ids: string[]): Promise<Map<string, CrmRecord>> {
     const out = new Map<string, CrmRecord>();
     const valid = ids.filter((id) => REF_RE.test(id));
-    for (const part of chunk(valid, 300)) {
-      const objects = await this.db.all<{ id: string; object_api_name: string }>(`SELECT id, object_api_name FROM records WHERE id IN (${placeholders(part.length)})`, part);
-      for (const object of new Set(objects.map((r) => r.object_api_name))) {
-        const def = this.metadata.get(object);
-        if (!def || objectPermission(ctx.principal, object).read === 'none') continue;
-        const of = objects.filter((r) => r.object_api_name === object).map((r) => r.id);
-        const where = await this.records.buildWhere(ctx.principal, def);
-        const rows = await this.db.all<Parameters<typeof rowToRecord>[0]>(
-          `SELECT ${RECORD_COLUMNS} FROM records WHERE ${where.sql} AND records.id IN (${placeholders(of.length)})`,
-          [...where.params, ...of],
-        );
-        countRecords(ctx, rows.length);
-        for (const r of rows) out.set(r.id, this.records.redact(ctx.principal, rowToRecord(r)));
+    const release = reserveRecords(ctx, valid.length);
+    try {
+      for (const part of chunk(valid, 300)) {
+        const objects = await this.db.all<{ id: string; object_api_name: string }>(`SELECT id, object_api_name FROM records WHERE id IN (${placeholders(part.length)})`, part);
+        for (const object of new Set(objects.map((r) => r.object_api_name))) {
+          const def = this.metadata.get(object);
+          if (!def || objectPermission(ctx.principal, object).read === 'none') continue;
+          const of = objects.filter((r) => r.object_api_name === object).map((r) => r.id);
+          const where = await this.records.buildWhere(ctx.principal, def);
+          const rows = await this.db.all<Parameters<typeof rowToRecord>[0]>(
+            `SELECT ${RECORD_COLUMNS} FROM records WHERE ${where.sql} AND records.id IN (${placeholders(of.length)})`,
+            [...where.params, ...of],
+          );
+          for (const r of rows) out.set(r.id, this.records.redact(ctx.principal, rowToRecord(r)));
+        }
       }
+      return out;
+    } finally {
+      release(out.size);
     }
-    return out;
   }
 
   private async loadUsers(ids: string[]): Promise<Map<string, { id: string; name: string }>> {
@@ -360,16 +365,23 @@ export class GraphqlService {
     type ListArgs = { filter?: unknown; q?: string | null; sort?: { field: string; dir: 'asc' | 'desc' } | null; page?: number; pageSize?: number };
     const runList = async (ctx: Context, object: string, args: ListArgs, extra: FilterGroup | null = null) => {
       countQuery(ctx);
-      const res = await this.records.query(ctx.principal, object, {
-        filters: extra,
-        andFilters: [toFilter(args.filter)].filter((g): g is FilterGroup => !!g),
-        q: args.q ?? undefined,
-        sort: args.sort ?? undefined,
-        page: Math.max(1, args.page ?? 1),
-        pageSize: clamp(args.pageSize ?? 50, 1, GRAPHQL_MAX_PAGE_SIZE),
-      });
-      countRecords(ctx, res.records.length);
-      return res;
+      const pageSize = clamp(args.pageSize ?? 50, 1, GRAPHQL_MAX_PAGE_SIZE);
+      const release = reserveRecords(ctx, pageSize);
+      let loaded = 0;
+      try {
+        const res = await this.records.query(ctx.principal, object, {
+          filters: extra,
+          andFilters: [toFilter(args.filter)].filter((g): g is FilterGroup => !!g),
+          q: args.q ?? undefined,
+          sort: args.sort ?? undefined,
+          page: Math.max(1, args.page ?? 1),
+          pageSize,
+        });
+        loaded = res.records.length;
+        return res;
+      } finally {
+        release(loaded);
+      }
     };
 
     const userType = new GraphQLObjectType({ name: 'User', fields: { id: { type: new GraphQLNonNull(GraphQLID) }, name: { type: GraphQLString } } });
@@ -398,7 +410,7 @@ export class GraphqlService {
         description: def.description || def.label,
         interfaces: [anyRecord],
         fields: () => {
-          const fields: GraphQLFieldConfigMap<CrmRecord, Context> = {
+          const fields: GraphQLFieldConfigMap<CrmRecord, Context> = Object.assign(Object.create(null), {
             id: { type: new GraphQLNonNull(GraphQLID) },
             name: { type: GraphQLString },
             object: { type: new GraphQLNonNull(GraphQLString) },
@@ -407,11 +419,12 @@ export class GraphqlService {
             updated_by: userField((r) => r.updatedBy, 'User who last changed the record.'),
             created_at: { type: GraphQLString, resolve: (r) => r.createdAt },
             updated_at: { type: GraphQLString, resolve: (r) => r.updatedAt },
-          };
+          } satisfies GraphQLFieldConfigMap<CrmRecord, Context>);
           const add = (name: string, config: GraphQLFieldConfig<CrmRecord, Context>) => {
             if (!(name in fields) && !name.startsWith('__')) fields[name] = config;
           };
-          add('owner', userField((r) => r.ownerId, 'Owner of the record.'));
+          const declared = new Set(def.fields.map((f) => f.apiName));
+          if (!declared.has('owner')) add('owner', userField((r) => r.ownerId, 'Owner of the record.'));
           for (const f of visible(def)) {
             const get = (r: CrmRecord) => r.fields[f.apiName];
             if (f.type === 'lookup') {
@@ -426,7 +439,7 @@ export class GraphqlService {
                   return rec && (!target || rec.object === f.referenceTo) && objectTypes.has(rec.object) ? rec : null;
                 },
               });
-              add(`${f.apiName}_id`, { type: GraphQLID, description: `Id of ${f.label}.`, resolve: (r) => stringOf(get(r)) });
+              if (!declared.has(`${f.apiName}_id`)) add(`${f.apiName}_id`, { type: GraphQLID, description: `Id of ${f.label}.`, resolve: (r) => stringOf(get(r)) });
             } else if (f.type === 'user') {
               add(f.apiName, userField((r) => stringOf(get(r)), f.helpText || f.label));
             } else {
@@ -438,7 +451,9 @@ export class GraphqlService {
           for (const child of readable) {
             for (const f of visible(child)) {
               if (f.type !== 'lookup' || f.referenceTo !== def.apiName) continue;
-              add(`${child.apiName}_by_${f.apiName}`, {
+              const name = `${child.apiName}_by_${f.apiName}`;
+              if (declared.has(name)) continue;
+              add(name, {
                 type: new GraphQLNonNull(listTypes.get(child.apiName)!),
                 description: `${child.pluralLabel} whose ${f.label} is this record.`,
                 args: listArgs,
@@ -465,12 +480,24 @@ export class GraphqlService {
       );
     }
 
-    const rootFields: GraphQLFieldConfigMap<unknown, Context> = {};
-    const addRoot = (name: string, config: GraphQLFieldConfig<unknown, Context>) => {
-      if (!(name in rootFields)) rootFields[name] = config;
+    const readableTables = tables.filter((table) => this.joinedTables.canRead(principal, table));
+    const wantedRoots = new Set([
+      ...readableTables.map((t) => `table_${t.apiName}`),
+      ...readable.flatMap((d) => [d.apiName, `${d.apiName}_list`]),
+    ]);
+    const usedRoots = new Set<string>();
+    const rootName = (wanted: string): string => {
+      let name = wanted;
+      while (usedRoots.has(name) || (name !== wanted && wantedRoots.has(name))) name += '_';
+      usedRoots.add(name);
+      return name;
     };
+    const tableRoots = new Map(readableTables.map((t) => [t.id, rootName(`table_${t.apiName}`)]));
+    const objectRoots = new Map(readable.map((d) => [d.apiName, rootName(d.apiName)]));
+    const listRoots = new Map(readable.map((d) => [d.apiName, rootName(`${d.apiName}_list`)]));
+    const rootFields: GraphQLFieldConfigMap<unknown, Context> = Object.create(null);
     for (const def of readable) {
-      addRoot(def.apiName, {
+      rootFields[objectRoots.get(def.apiName)!] = {
         type: objectTypes.get(def.apiName)!,
         description: `One ${def.label} by id.`,
         args: { id: { type: new GraphQLNonNull(GraphQLID) } },
@@ -478,13 +505,13 @@ export class GraphqlService {
           const rec = await ctx.records.load(args.id);
           return rec?.object === def.apiName ? rec : null;
         },
-      });
-      addRoot(`${def.apiName}_list`, {
+      };
+      rootFields[listRoots.get(def.apiName)!] = {
         type: new GraphQLNonNull(listTypes.get(def.apiName)!),
         description: `${def.pluralLabel} you can read.`,
         args: listArgs,
         resolve: (_s, args: ListArgs, ctx) => runList(ctx, def.apiName, args),
-      });
+      };
     }
 
     // Joined tables the user can read: rows typed by column.
@@ -514,8 +541,7 @@ export class GraphqlService {
       fields: { column: { type: new GraphQLNonNull(GraphQLString) }, dir: { type: sortDir, defaultValue: 'asc' } },
     });
     type Row = JoinedTableResult['rows'][number] & { refs: JoinedTableResult['refs'] };
-    for (const table of tables) {
-      if (!this.joinedTables.canRead(principal, table)) continue;
+    for (const table of readableTables) {
       const base = allocType(`Table${pascal(table.apiName)}`);
       const rowFields: GraphQLFieldConfigMap<Row, Context> = {
         ids: {
@@ -556,7 +582,7 @@ export class GraphqlService {
           rows: { type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(rowType))) },
         },
       });
-      addRoot(`table_${table.apiName}`, {
+      rootFields[tableRoots.get(table.id)!] = {
         type: new GraphQLNonNull(pageType),
         description: `Joined table ${table.name}.`,
         args: {
@@ -566,15 +592,22 @@ export class GraphqlService {
         },
         resolve: async (_s, args: { page?: number; pageSize?: number; sort?: { column: string; dir: 'asc' | 'desc' } | null }, ctx) => {
           countQuery(ctx);
-          const res = await this.joinedTables.run(ctx.principal, table, {
-            page: Math.max(1, args.page ?? 1),
-            pageSize: clamp(args.pageSize ?? 50, 1, GRAPHQL_MAX_PAGE_SIZE),
-            sort: args.sort ?? undefined,
-          });
-          countRecords(ctx, res.rows.length);
-          return { name: res.table.name, total: res.total, page: res.page, pageSize: res.pageSize, columns: res.columns, rows: res.rows.map((r) => ({ ...r, refs: res.refs })) };
+          const pageSize = clamp(args.pageSize ?? 50, 1, GRAPHQL_MAX_PAGE_SIZE);
+          const release = reserveRecords(ctx, pageSize);
+          let loaded = 0;
+          try {
+            const res = await this.joinedTables.run(ctx.principal, table, {
+              page: Math.max(1, args.page ?? 1),
+              pageSize,
+              sort: args.sort ?? undefined,
+            });
+            loaded = res.rows.length;
+            return { name: res.table.name, total: res.total, page: res.page, pageSize: res.pageSize, columns: res.columns, rows: res.rows.map((r) => ({ ...r, refs: res.refs })) };
+          } finally {
+            release(loaded);
+          }
         },
-      });
+      };
     }
 
     if (!Object.keys(rootFields).length) {
