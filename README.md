@@ -620,6 +620,8 @@ take precedence. [`.env.example`](.env.example) documents every server option. T
 | `TITO_SEED_DEMO`                          | `true` unless `NODE_ENV=production`                        | Load the demo company on first start                                                   |
 | `TITO_ADMIN_EMAIL`, `TITO_ADMIN_PASSWORD` | `admin@titoforce.example`, `titoforce` (demo) or generated | First administrator, created on first start only. A generated password is printed once |
 | `TITO_TRUST_PROXY`                        | `false`                                                    | Set to `true` only when direct server access is blocked and trusted proxies overwrite client-supplied forwarding headers |
+| `TITO_RATE_LIMIT`                         | `600`                                                      | API requests allowed per signed-in user per minute. `0` turns the limit off            |
+| `TITO_RATE_LIMIT_ANONYMOUS`               | `120`                                                      | API requests allowed per client IP per minute without a session, sign-in included. `0` turns the limit off |
 | `TITO_PUBLIC_URL`                         | the address of each request                                | Public address of titoForce, such as `https://crm.example.com`, used in single sign-on URLs. With several organizations, the default organization's address: see [Organizations](#organizations) |
 | `TITO_SECRET_KEY`                         | none                                                       | Encrypts two-factor secrets and SSO client secrets stored in the database. Keep it stable: changing or removing it makes stored secrets unreadable |
 | `TITO_ALLOW_SIGNUP`                       | `false`                                                    | Let anyone create an organization on the sign-up page                                  |
@@ -1073,6 +1075,13 @@ npm run e2e         # builds the web app, then runs Playwright against a fresh d
 - **Cross-origin requests**, from the mobile apps for example, are only allowed from the origins in
   `TITO_CORS_ORIGINS`, and only with bearer tokens: the server never allows cookies cross-origin.
 - **Rate limits** are kept in memory by each server process:
+  - Every API request: 600 per signed-in user and 120 per client IP without a session, per minute (see
+    `TITO_RATE_LIMIT` and `TITO_RATE_LIMIT_ANONYMOUS`). Operator console requests use the per-user limit, keyed by
+    client IP. Health checks, inbound webhooks and email tracking are not limited. Responses carry
+    `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` (seconds) headers; refused requests get a 429 with
+    `Retry-After` and the error code `rate_limited`.
+  - Some routes have a lower limit of their own, on top of the API-wide one: two-factor status (60 per minute),
+    two-factor setup (10 per minute) and sharing-rule deletion (30 per minute), per user.
   - Sign-in: 10 failures per account and 50 per client IP in 15 minutes.
   - Operator console sign-in: 10 failures per account and 20 per client IP in 15 minutes.
   - Two-factor codes, and passwords that confirm two-factor changes: 5 failures per user in 15 minutes.

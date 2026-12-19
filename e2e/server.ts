@@ -56,6 +56,10 @@ const env = {
   TITO_ADMIN_PASSWORD: 'titoforce',
   TITO_AI_PROVIDER: 'offline',
   TITO_ALLOW_SIGNUP: 'true',
+  // The specs share a few demo users and one client IP, and send requests far faster than people do; the API-wide
+  // limits are covered by the server tests (rate-limit.test.ts), so here they only need to stay out of the way.
+  TITO_RATE_LIMIT: '100000',
+  TITO_RATE_LIMIT_ANONYMOUS: '100000',
   TITO_LOG_LEVEL: 'warn',
   TITO_PUBLIC_URL: `http://127.0.0.1:${port}`,
   TITO_SECRET_KEY: 'e2e-secret-key-for-connected-account-credentials',

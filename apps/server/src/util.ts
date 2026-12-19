@@ -108,6 +108,14 @@ export class RateLimiter {
 
   /** Records a hit unless the key is already at the limit; returns whether it was allowed. */
   hit(key: string): boolean {
+    return this.take(key).ok;
+  }
+
+  /**
+   * Like `hit`, but also reports the limit, the hits left in the window and the milliseconds until the oldest hit
+   * leaves it (when another request is allowed again, once at the limit).
+   */
+  take(key: string): { ok: boolean; limit: number; remaining: number; resetMs: number } {
     const now = Date.now();
     const recent = this.recent(key, now);
     const ok = recent.length < this.limit;
@@ -117,7 +125,8 @@ export class RateLimiter {
       for (const [k, times] of this.hits) if (!times.some((t) => now - t < this.windowMs)) this.hits.delete(k);
       if (this.hits.size > 10_000) this.hits.clear();
     }
-    return ok;
+    const oldest = recent[0];
+    return { ok, limit: this.limit, remaining: Math.max(0, this.limit - recent.length), resetMs: oldest === undefined ? 0 : Math.max(0, oldest + this.windowMs - now) };
   }
 
   reset(key: string): void {
