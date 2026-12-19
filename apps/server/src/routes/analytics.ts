@@ -3,7 +3,7 @@ import type { DashboardInput, ReportInput } from '../analytics/reports.ts';
 import type { JoinedTableInput } from '@titoforce/shared';
 import { objectPermission, type Principal } from '../platform/principal.ts';
 import type { Services } from '../services.ts';
-import { AppError, forbidden, RateLimiter } from '../util.ts';
+import { forbidden } from '../util.ts';
 import { intParam, params, parse, parsePatch, principalOf, query } from './http.ts';
 import * as schemas from './schemas.ts';
 
@@ -52,18 +52,17 @@ export function analyticsRoutes(app: FastifyInstance, s: Services): void {
 
   // ---------- joined tables ----------
 
-  /** Joined tables can join several objects, so running them (the editor's preview included) is limited per user. */
-  const joinedRuns = new RateLimiter(120, 60_000);
-  const limitJoinedRuns = (p: Principal): void => {
-    if (!joinedRuns.hit(p.userId ?? 'system')) throw new AppError(429, 'rate_limited', 'Too many joined table requests. Please wait a minute.');
-  };
+  // Joined tables can join several objects, so each user also gets per-route limits on top of the API-wide one
+  // (running them, the editor's preview included, and changing them).
+  const reads = { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } };
+  const changes = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } };
 
-  app.get('/api/joined-tables', async (req) => {
+  app.get('/api/joined-tables', reads, async (req) => {
     const p = principalOf(req);
     return (await s.joinedTables.list()).filter((t) => s.joinedTables.canRead(p, t));
   });
 
-  app.get('/api/joined-tables/:id', async (req) => {
+  app.get('/api/joined-tables/:id', reads, async (req) => {
     const p = principalOf(req);
     const table = await s.joinedTables.get(params(req).id!);
     if (!s.joinedTables.canRead(p, table)) throw forbidden('You do not have access to every object of this table');
@@ -71,9 +70,8 @@ export function analyticsRoutes(app: FastifyInstance, s: Services): void {
   });
 
   /** Rows of a saved joined table, read with the caller's record and field access. */
-  app.get('/api/joined-tables/:id/data', async (req) => {
+  app.get('/api/joined-tables/:id/data', reads, async (req) => {
     const p = principalOf(req);
-    limitJoinedRuns(p);
     const q = query(req);
     const table = await s.joinedTables.get(params(req).id!);
     return s.joinedTables.run(p, table, {
@@ -84,28 +82,27 @@ export function analyticsRoutes(app: FastifyInstance, s: Services): void {
   });
 
   /** Runs an unsaved joined table definition (editor preview). */
-  app.post('/api/joined-tables/preview', async (req) => {
+  app.post('/api/joined-tables/preview', reads, async (req) => {
     const p = analyst(req);
-    limitJoinedRuns(p);
     const body = parse(schemas.joinedTablePreview, req.body);
     const table = s.joinedTables.validate(body.table as JoinedTableInput);
     const now = new Date().toISOString();
     return s.joinedTables.run(p, { ...table, id: '', createdAt: now, updatedAt: now }, { page: body.page, pageSize: body.pageSize ?? 25 });
   });
 
-  app.post('/api/joined-tables', async (req, reply) => {
+  app.post('/api/joined-tables', changes, async (req, reply) => {
     const p = analyst(req);
     const created = await s.joinedTables.create(parse(schemas.joinedTable, req.body) as JoinedTableInput, p.userId);
     reply.code(201);
     return created;
   });
 
-  app.patch('/api/joined-tables/:id', async (req) => {
+  app.patch('/api/joined-tables/:id', changes, async (req) => {
     analyst(req);
     return s.joinedTables.update(params(req).id!, parsePatch(schemas.joinedTable, req.body) as Partial<JoinedTableInput>);
   });
 
-  app.delete('/api/joined-tables/:id', async (req) => {
+  app.delete('/api/joined-tables/:id', changes, async (req) => {
     analyst(req);
     await s.joinedTables.delete(params(req).id!);
     return { ok: true };

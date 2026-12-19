@@ -333,5 +333,23 @@ describe('GraphQL API', () => {
     const res = await gql('maria', '{ opportunity_list(sort: { field: "nope", dir: asc }) { total } }');
     expect(res.status).toBe(200);
     expect(res.body.errors![0]).toMatchObject({ message: expect.stringMatching(/Unknown field/), extensions: { code: 'bad_request' } });
+    // Only the records table's own columns are read as columns: other names, inherited object properties included, must be fields.
+    const inherited = await gql('maria', '{ opportunity_list(sort: { field: "constructor", dir: asc }) { total } }');
+    expect(inherited.body.errors![0]).toMatchObject({ message: expect.stringMatching(/Unknown field/), extensions: { code: 'bad_request' } });
+  });
+
+  it('limits how often each user sends requests', async () => {
+    const fresh = await buildApp(s);
+    try {
+      const send = (user: string) => fresh.inject({ method: 'POST', url: '/api/graphql', headers: { ...JSON_HEADERS, cookie: cookies[user]! }, payload: { query: '{ __typename }' } });
+      for (let i = 0; i < 120; i++) expect((await send('hannah')).statusCode).toBe(200);
+      const limited = await send('hannah');
+      expect(limited.statusCode).toBe(429);
+      expect(limited.json().error.code).toBe('rate_limited');
+      expect(limited.headers['ratelimit-limit']).toBe('120');
+      expect((await send('noah')).statusCode).toBe(200);
+    } finally {
+      await fresh.close();
+    }
   });
 });
