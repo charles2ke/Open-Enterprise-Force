@@ -316,6 +316,13 @@ describe('GraphQL API', () => {
   it('is read-only and bounds the work a request can do', async () => {
     expect((await gql('admin', 'mutation { x }')).status).toBe(400);
     expect((await gql('admin', '{ nope')).status).toBe(400);
+    const repeatedFragments = Array.from(
+      { length: 18 },
+      (_, i) => `fragment F${i} on Query { ${i === 0 ? '__typename' : `...F${i - 1} ...F${i - 1}`} }`,
+    ).join('\n');
+    const fragments = await gql('admin', `{ ...F17 } ${repeatedFragments}`);
+    expect(fragments.body.errors).toBeUndefined();
+    expect(fragments.body.data!.__typename).toBe('Query');
     const deep = await gql('admin', '{ opportunity_list { records { account { opportunity_by_account { records { account { opportunity_by_account { records { account { opportunity_by_account { records { id } } } } } } } } } } } }');
     expect(deep.status).toBe(400);
     expect(deep.body.errors![0]!.message).toMatch(/nested/);

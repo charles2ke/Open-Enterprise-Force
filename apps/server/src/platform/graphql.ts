@@ -135,17 +135,28 @@ function scalarOf(f: FieldDef): { type: GraphQLOutputType; coerce: (v: unknown) 
 }
 
 /** Longest chain of nested selections in the operation, not counting introspection (which has a fixed shape). */
-function maxDepth(selections: SelectionSetNode | undefined, fragments: Map<string, FragmentDefinitionNode>, seen: Set<string>): number {
+function maxDepth(
+  selections: SelectionSetNode | undefined,
+  fragments: Map<string, FragmentDefinitionNode>,
+  fragmentDepths: Map<string, number>,
+): number {
   let max = 0;
   for (const s of selections?.selections ?? []) {
     if (s.kind === Kind.FIELD) {
       if (s.name.value === '__schema' || s.name.value === '__type') continue;
-      max = Math.max(max, s.selectionSet ? 1 + maxDepth(s.selectionSet, fragments, seen) : 1);
+      max = Math.max(max, s.selectionSet ? 1 + maxDepth(s.selectionSet, fragments, fragmentDepths) : 1);
     } else if (s.kind === Kind.INLINE_FRAGMENT) {
-      max = Math.max(max, maxDepth(s.selectionSet, fragments, seen));
+      max = Math.max(max, maxDepth(s.selectionSet, fragments, fragmentDepths));
     } else {
       const f = fragments.get(s.name.value);
-      if (f && !seen.has(f.name.value)) max = Math.max(max, maxDepth(f.selectionSet, fragments, new Set([...seen, f.name.value])));
+      if (f) {
+        let depth = fragmentDepths.get(f.name.value);
+        if (depth === undefined) {
+          depth = maxDepth(f.selectionSet, fragments, fragmentDepths);
+          fragmentDepths.set(f.name.value, depth);
+        }
+        max = Math.max(max, depth);
+      }
     }
   }
   return max;
@@ -154,8 +165,9 @@ function maxDepth(selections: SelectionSetNode | undefined, fragments: Map<strin
 function depthOf(doc: DocumentNode): number {
   const fragments = new Map<string, FragmentDefinitionNode>();
   for (const d of doc.definitions) if (d.kind === Kind.FRAGMENT_DEFINITION) fragments.set(d.name.value, d);
+  const fragmentDepths = new Map<string, number>();
   let max = 0;
-  for (const d of doc.definitions) if (d.kind === Kind.OPERATION_DEFINITION) max = Math.max(max, maxDepth(d.selectionSet, fragments, new Set()));
+  for (const d of doc.definitions) if (d.kind === Kind.OPERATION_DEFINITION) max = Math.max(max, maxDepth(d.selectionSet, fragments, fragmentDepths));
   return max;
 }
 
