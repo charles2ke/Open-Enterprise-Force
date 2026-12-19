@@ -129,7 +129,7 @@ test('generated table queries omit hidden fields in the editor and list', async 
       await page.goto('/setup/joined-tables');
       const row = page.getByRole('row', { name: i === 0 ? /visible_and_hidden/ : /only_hidden/ });
       await row.getByRole('button', { name: 'Query with GraphQL' }).click();
-      await expect(page.getByLabel('Query', { exact: true })).toHaveValue(new RegExp(expected.replace(/[{}]/g, '\\$&')));
+      await expect.poll(() => page.getByLabel('Query', { exact: true }).inputValue()).toContain(expected);
       await page.getByRole('button', { name: 'Run query' }).click();
       await expect(page.getByLabel('Result')).toContainText(i === 0 ? 'table_visible_and_hidden' : 'table_only_hidden');
       await expect(page.getByLabel('Result')).not.toContainText('"errors"');
