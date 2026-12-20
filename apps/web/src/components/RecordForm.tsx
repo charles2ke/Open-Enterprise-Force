@@ -208,7 +208,7 @@ function RecordForm({ def, layout, record, refs, initial, initialLabels, onClose
   return createPortal(
     <form id={formId} onSubmit={(e) => submit(e)} noValidate>
       <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 px-[max(1rem,var(--safe-left),var(--safe-right))] pt-[max(6vh,var(--safe-top))] pb-[max(1rem,var(--safe-bottom))]" onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-        <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-3xl animate-fade-in rounded-2xl bg-white shadow-2xl">
+        <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} className="glass-overlay w-full max-w-3xl animate-fade-in rounded-2xl bg-white shadow-2xl">
           <div className="border-b border-slate-100 px-5 py-3.5">
             <h2 className="text-base font-semibold text-slate-900">{title}</h2>
           </div>

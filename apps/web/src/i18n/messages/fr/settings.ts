@@ -53,6 +53,11 @@ export default {
     turnedOff: 'L’authentification à deux facteurs est désactivée',
   },
 
+  appearance: {
+    title: 'Apparence',
+    solid: 'Utiliser des arrière-plans opaques au lieu du verre translucide dans ce navigateur',
+  },
+
   language: {
     title: 'Langue',
     help: 'La langue de titoForce sur tous les appareils où vous vous connectez. Les libellés que vos administrateurs n’ont pas traduits restent en anglais.',

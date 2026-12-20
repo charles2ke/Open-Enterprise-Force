@@ -92,7 +92,7 @@ function GlobalSearch() {
       />
       <kbd className="pointer-events-none absolute top-1/2 right-2.5 hidden -translate-y-1/2 rounded border border-slate-200 bg-white px-1.5 text-[10px] text-slate-400 sm:block">{t('shell.search.shortcut')}</kbd>
       {show && (
-        <div id="global-search-results" role="listbox" className="absolute top-11 right-0 left-0 z-40 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-xl">
+        <div id="global-search-results" role="listbox" className="glass-overlay absolute top-11 right-0 left-0 z-40 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-xl">
           {results.isLoading && <p className="px-3 py-2 text-sm text-slate-500">{t('shell.search.searching')}</p>}
           {results.error && <p className="px-3 py-2 text-sm text-rose-600">{t('shell.search.failed')}</p>}
           {results.data && !flat.length && <p className="px-3 py-2 text-sm text-slate-500">{t('shell.search.noMatches', { term })}</p>}
@@ -648,7 +648,7 @@ function AiPanel({ state, onClose, onNew }: { state: PanelState; onClose: () => 
   const agent = usable.find((a) => a.id === agentId) ?? usable[0];
 
   return (
-    <aside aria-label={t('shell.aiPanel.label')} className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md animate-slide-in flex-col border-l border-slate-200 bg-white pt-(--safe-top) pr-(--safe-right) pb-(--safe-bottom) shadow-2xl xl:static xl:p-0 xl:z-auto xl:w-[26rem] xl:max-w-none xl:shadow-none">
+    <aside aria-label={t('shell.aiPanel.label')} className="glass-overlay-floating fixed inset-y-0 right-0 z-40 flex w-full max-w-md animate-slide-in flex-col border-l border-slate-200 bg-white pt-(--safe-top) pr-(--safe-right) pb-(--safe-bottom) shadow-2xl xl:static xl:p-0 xl:z-auto xl:w-[26rem] xl:max-w-none xl:shadow-none">
       <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-2">
         <Sparkles className="size-4 text-violet-600" aria-hidden />
         <label htmlFor="ai-panel-agent" className="sr-only">
@@ -724,7 +724,7 @@ export function Shell() {
 
   return (
     <AiPanelContext.Provider value={aiCtx}>
-      <div className="flex h-full flex-col bg-slate-50">
+      <div className="flex h-full flex-col">
         <SandboxBanner />
         <header className="flex h-14 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-3 sm:px-4">
           <IconButton icon={Menu} label={t('shell.mobile.openNav')} className="md:hidden" onClick={() => setMobileNav(true)} />
@@ -750,7 +750,7 @@ export function Shell() {
           {mobileNav && (
             <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true" aria-label={t('shell.mobile.nav')}>
               <div className="absolute inset-0 bg-slate-900/40" onClick={() => setMobileNav(false)} aria-hidden />
-              <div className="absolute inset-y-0 left-0 flex w-72 animate-slide-in flex-col bg-white pt-(--safe-top) pb-(--safe-bottom) pl-(--safe-left) shadow-xl">
+              <div className="glass-overlay absolute inset-y-0 left-0 flex w-72 animate-slide-in flex-col bg-white pt-(--safe-top) pb-(--safe-bottom) pl-(--safe-left) shadow-xl">
                 <div className="flex justify-end p-2">
                   <IconButton icon={X} label={t('shell.mobile.closeNav')} onClick={() => setMobileNav(false)} />
                 </div>

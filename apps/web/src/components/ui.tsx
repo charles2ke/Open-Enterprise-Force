@@ -12,11 +12,11 @@ export const cx = (...parts: (string | false | null | undefined)[]) => parts.fil
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ai';
 
 const VARIANTS: Record<Variant, string> = {
-  primary: 'bg-indigo-600 text-white shadow-xs hover:bg-indigo-500 disabled:bg-indigo-300',
-  secondary: 'border border-slate-300 bg-white text-slate-700 shadow-xs hover:bg-slate-50 disabled:text-slate-400',
+  primary: 'bg-indigo-700 bg-linear-to-b from-indigo-600 to-indigo-800 text-white shadow-sm hover:from-indigo-700 disabled:opacity-60 forced-colors:border forced-colors:border-[ButtonText]',
+  secondary: 'border border-slate-400 bg-white text-slate-700 shadow-xs hover:bg-indigo-50 disabled:text-slate-400',
   ghost: 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:text-slate-300',
-  danger: 'bg-rose-600 text-white shadow-xs hover:bg-rose-500 disabled:bg-rose-300',
-  ai: 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-xs hover:from-violet-500 hover:to-indigo-500 disabled:opacity-60',
+  danger: 'bg-rose-700 text-white shadow-xs hover:bg-rose-800 disabled:bg-rose-300',
+  ai: 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-xs hover:from-violet-700 hover:to-indigo-700 disabled:opacity-60',
 };
 
 export function Button({
@@ -33,7 +33,7 @@ export function Button({
     <button
       type={type}
       className={cx(
-        'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed',
+        'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed',
         size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-9 px-3.5 text-sm',
         VARIANTS[variant],
         className,
@@ -243,8 +243,8 @@ export function Modal({
   if (!open) return null;
   const width = { sm: 'max-w-md', md: 'max-w-xl', lg: 'max-w-3xl', xl: 'max-w-5xl' }[size];
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 px-[max(1rem,var(--safe-left),var(--safe-right))] pt-[max(8vh,var(--safe-top))] pb-[max(1rem,var(--safe-bottom))] backdrop-blur-[1px]" onMouseDown={(e) => dismissible && e.target === e.currentTarget && onClose()}>
-      <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={cx('w-full animate-fade-in rounded-2xl bg-white shadow-2xl outline-none', width)}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 px-[max(1rem,var(--safe-left),var(--safe-right))] pt-[max(8vh,var(--safe-top))] pb-[max(1rem,var(--safe-bottom))]" onMouseDown={(e) => dismissible && e.target === e.currentTarget && onClose()}>
+      <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={cx('glass-overlay w-full animate-fade-in rounded-2xl bg-white shadow-2xl outline-none', width)}>
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
           <h2 id={titleId} className="text-base font-semibold text-slate-900">
             {title}
@@ -280,7 +280,7 @@ export function Popover({ trigger, children, align = 'left', className }: { trig
     <div ref={ref} className="relative">
       {trigger({ open, toggle: () => setOpen((o) => !o) })}
       {open && (
-        <div className={cx('absolute z-40 mt-1.5 animate-fade-in rounded-xl border border-slate-200 bg-white shadow-lg', align === 'right' ? 'right-0' : 'left-0', className ?? 'w-56')}>
+        <div className={cx('glass-overlay absolute z-40 mt-1.5 animate-fade-in rounded-xl border border-slate-200 bg-white shadow-lg', align === 'right' ? 'right-0' : 'left-0', className ?? 'w-56')}>
           {children(() => setOpen(false))}
         </div>
       )}

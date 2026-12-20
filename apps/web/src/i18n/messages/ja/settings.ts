@@ -50,6 +50,11 @@ export default {
     turnedOff: '二要素認証をオフにしました',
   },
 
+  appearance: {
+    title: '外観',
+    solid: 'このブラウザーでは半透明のガラス効果を使わず、背景を不透明にする',
+  },
+
   language: {
     title: '言語',
     help: 'ログインするすべてのデバイスで使用される titoForce の言語です。管理者が翻訳していない表示ラベルは英語のまま表示されます。',

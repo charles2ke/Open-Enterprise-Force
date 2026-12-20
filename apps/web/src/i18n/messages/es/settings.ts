@@ -53,6 +53,11 @@ export default {
     turnedOff: 'La autenticación de dos factores está desactivada',
   },
 
+  appearance: {
+    title: 'Apariencia',
+    solid: 'Usar fondos opacos en lugar de vidrio translúcido en este navegador',
+  },
+
   language: {
     title: 'Idioma',
     help: 'El idioma de titoForce en todos los dispositivos en los que inicie sesión. Las etiquetas que sus administradores no hayan traducido se muestran en inglés.',

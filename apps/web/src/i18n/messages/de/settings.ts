@@ -53,6 +53,11 @@ export default {
     turnedOff: 'Die Zwei-Faktor-Authentifizierung ist deaktiviert',
   },
 
+  appearance: {
+    title: 'Darstellung',
+    solid: 'In diesem Browser undurchsichtige Hintergründe statt Glaseffekten verwenden',
+  },
+
   language: {
     title: 'Sprache',
     help: 'Die Sprache von titoForce auf allen Geräten, auf denen Sie sich anmelden. Bezeichnungen, die Ihre Administratoren nicht übersetzt haben, bleiben auf Englisch.',
