@@ -321,6 +321,31 @@ describe('without Twilio', () => {
 });
 
 describe('Telnyx dialed-leg callbacks', () => {
+  it('rate limits signed webhook requests from a single source IP', async () => {
+    const services = await createTestServices({ env: { TITO_PUBLIC_URL: BASE, ...TELNYX_ENV } });
+    const telnyxApp = await buildApp(services);
+    try {
+      const send = (remoteAddress: string) =>
+        telnyxPost(
+          telnyxApp,
+          '/api/telephony/telnyx/status?call=missing',
+          { form: { CallSid: 'missing', CallStatus: 'completed' } },
+          { remoteAddress },
+        );
+      const sourceIp = '192.0.2.10';
+      for (let i = 1; i <= 120; i += 1) {
+        expect((await send(sourceIp)).statusCode, `request ${i}`).toBe(200);
+      }
+      const limited = await send(sourceIp);
+      expect(limited.statusCode).toBe(429);
+      expect(limited.json().error.code).toBe('rate_limited');
+      expect((await send('192.0.2.11')).statusCode).toBe(200);
+    } finally {
+      await telnyxApp.close();
+      await services.close();
+    }
+  });
+
   it('requires a signed matching parent even when the query string is changed', async () => {
     const services = await createTestServices({ env: { TITO_PUBLIC_URL: BASE, TITO_DEFAULT_CALLING_CODE: '1', ...TELNYX_ENV } });
     const telnyxApp = await buildApp(services);

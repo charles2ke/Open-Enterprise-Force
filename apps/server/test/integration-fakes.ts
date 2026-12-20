@@ -332,7 +332,7 @@ export function telnyxPost(
   app: FastifyInstance,
   url: string,
   payload: { form: Record<string, string> } | { json: unknown },
-  opts: { timestamp?: number; signature?: string | null } = {},
+  opts: { timestamp?: number; signature?: string | null; remoteAddress?: string } = {},
 ) {
   const form = 'form' in payload;
   const raw = form ? new URLSearchParams(payload.form).toString() : JSON.stringify(payload.json);
@@ -341,6 +341,7 @@ export function telnyxPost(
   return app.inject({
     method: 'POST',
     url,
+    remoteAddress: opts.remoteAddress,
     headers: {
       'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json',
       'telnyx-timestamp': timestamp,
