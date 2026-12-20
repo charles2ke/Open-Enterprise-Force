@@ -36,6 +36,7 @@ export function integrationRoutes(app: FastifyInstance, s: Services, platform: P
   const uploadLimit = Math.ceil((maxBytes * 4) / 3) + 64 * 1024;
   const sendLimit = Math.ceil((Math.max(maxBytes, 20 * 1024 * 1024) * 4) / 3) + 1024 * 1024;
   const twilioWebhooks = new RateLimiter(120, 60_000);
+  const telnyxWebhooks = new RateLimiter(120, 60_000);
 
   // ---------- status ----------
 
@@ -256,6 +257,7 @@ export function integrationRoutes(app: FastifyInstance, s: Services, platform: P
       const { telephony, sms } = integrations();
       if (!telephony.accepts('telnyx') || (smsHook(path) && !sms.accepts('telnyx'))) throw notFound('Not found');
       if (!telephony.verifyTelnyx(req.rawBody ?? '', header(req, 'telnyx-timestamp'), header(req, 'telnyx-signature-ed25519'))) throw invalidSignature();
+      if (!telnyxWebhooks.hit(req.ip)) throw new AppError(429, 'rate_limited', 'Too many telephony webhook requests. Please wait a minute.');
       return xmlReply(reply, await handle(query(req), req.body));
     });
 
