@@ -41,7 +41,7 @@ export function LanguagePicker() {
 /** Two-column frame of the sign-in and sign-up pages. */
 export function AuthLayout({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
   return (
-    <div className="flex min-h-full bg-slate-50">
+    <div className="flex min-h-full">
       <div className="relative hidden w-[44%] overflow-hidden bg-gradient-to-br from-indigo-700 via-violet-700 to-fuchsia-700 p-12 text-white lg:flex lg:flex-col">
         <div className="flex items-center gap-2.5">
           <img src="/favicon.svg" alt="" className="size-9 rounded-lg bg-white/10 p-1" />
@@ -66,7 +66,7 @@ export function AuthLayout({ children, footer }: { children: ReactNode; footer?:
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-1 items-center justify-center p-6">
-          <div className="w-full max-w-sm">
+          <div className="card w-full max-w-md p-4 sm:p-8">
             <div className="mb-8 flex items-center gap-2.5 lg:hidden">
               <img src="/favicon.svg" alt="" className="size-9" />
               <span className="text-xl font-semibold tracking-tight text-slate-900">titoForce</span>

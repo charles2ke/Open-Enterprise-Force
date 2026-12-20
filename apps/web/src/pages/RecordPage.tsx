@@ -129,7 +129,7 @@ function RecordBody({ def, record, refs, layout }: { def: ObjectDef; record: Crm
   };
 
   return (
-    <div className="min-h-full bg-slate-50">
+    <div className="min-h-full">
       <div className="border-b border-slate-200 bg-white px-6 pt-5 pb-4">
         <div className="flex flex-wrap items-start gap-4">
           <ObjectTile icon={def.icon} color={def.color} size="lg" />

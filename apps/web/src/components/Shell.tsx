@@ -724,7 +724,7 @@ export function Shell() {
 
   return (
     <AiPanelContext.Provider value={aiCtx}>
-      <div className="flex h-full flex-col bg-slate-50">
+      <div className="flex h-full flex-col">
         <SandboxBanner />
         <header className="flex h-14 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-3 sm:px-4">
           <IconButton icon={Menu} label={t('shell.mobile.openNav')} className="md:hidden" onClick={() => setMobileNav(true)} />
