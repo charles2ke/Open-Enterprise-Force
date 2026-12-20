@@ -12,7 +12,7 @@ export const cx = (...parts: (string | false | null | undefined)[]) => parts.fil
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ai';
 
 const VARIANTS: Record<Variant, string> = {
-  primary: 'bg-linear-to-b from-indigo-600 to-indigo-800 text-white shadow-sm hover:from-indigo-700 disabled:opacity-60',
+  primary: 'bg-indigo-700 bg-linear-to-b from-indigo-600 to-indigo-800 text-white shadow-sm hover:from-indigo-700 disabled:opacity-60 forced-colors:border forced-colors:border-[ButtonText]',
   secondary: 'border border-slate-400 bg-white text-slate-700 shadow-xs hover:bg-indigo-50 disabled:text-slate-400',
   ghost: 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:text-slate-300',
   danger: 'bg-rose-700 text-white shadow-xs hover:bg-rose-800 disabled:bg-rose-300',
