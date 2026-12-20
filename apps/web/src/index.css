@@ -42,7 +42,7 @@
   }
   /* Opt in only on capable displays. System accessibility preferences take priority. */
   @supports (backdrop-filter: blur(1px)) {
-    @media screen and (not (prefers-reduced-transparency: reduce)) and (not (prefers-contrast: more)) and (not (forced-colors: active)) {
+    @media screen {
       :root:not([data-solid]) {
         --canvas:
           radial-gradient(ellipse at 5% 0%, #c4d5ff, transparent 55%),
@@ -52,6 +52,15 @@
         --overlay: rgb(255 255 255 / 92%);
         --shine: linear-gradient(125deg, rgb(255 255 255 / 55%), transparent 42%, rgb(255 255 255 / 18%));
         --frost: blur(18px) saturate(140%);
+      }
+      @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+        :root:not([data-solid]) {
+          --pane: white;
+          --overlay: white;
+          --frost: none;
+          --shine: none;
+          --canvas: none;
+        }
       }
     }
   }
@@ -90,6 +99,7 @@
 /* Keep the focus ring visible even on controls with outline-none. */
 :focus-visible:not([tabindex='-1']) {
   @apply outline-2 outline-offset-2 outline-indigo-700;
+  outline-style: solid;
 }
 
 @layer utilities {
@@ -109,10 +119,15 @@
   }
 
   /* Filtering every card would trap menus in new stacking contexts. */
-  .bg-white:is(.absolute, .fixed, .animate-slide-in, [role='dialog']),
-  .sticky.backdrop-blur {
+  .bg-white.glass-overlay {
     background-color: var(--overlay);
     backdrop-filter: var(--frost);
+  }
+  @media (width < 80rem) {
+    .bg-white.glass-overlay-floating {
+      background-color: var(--overlay);
+      backdrop-filter: var(--frost);
+    }
   }
 }
 

@@ -120,7 +120,7 @@ export function LookupInput({
         }}
       />
       {open && (
-        <ul id={listId} role="listbox" className="absolute z-50 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+        <ul id={listId} role="listbox" className="glass-overlay absolute z-50 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
           {results.isLoading && <li className="px-3 py-2 text-sm text-slate-400">{t('components.lookup.searching')}</li>}
           {!results.isLoading && options.length === 0 && <li className="px-3 py-2 text-sm text-slate-400">{referenceTo === '*' && !term ? t('components.lookup.typeToSearch') : t('components.lookup.noMatches')}</li>}
           {options.map((o, i) => (

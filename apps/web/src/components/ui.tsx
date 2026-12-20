@@ -244,7 +244,7 @@ export function Modal({
   const width = { sm: 'max-w-md', md: 'max-w-xl', lg: 'max-w-3xl', xl: 'max-w-5xl' }[size];
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/40 px-[max(1rem,var(--safe-left),var(--safe-right))] pt-[max(8vh,var(--safe-top))] pb-[max(1rem,var(--safe-bottom))]" onMouseDown={(e) => dismissible && e.target === e.currentTarget && onClose()}>
-      <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={cx('w-full animate-fade-in rounded-2xl bg-white shadow-2xl outline-none', width)}>
+      <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={cx('glass-overlay w-full animate-fade-in rounded-2xl bg-white shadow-2xl outline-none', width)}>
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
           <h2 id={titleId} className="text-base font-semibold text-slate-900">
             {title}
@@ -280,7 +280,7 @@ export function Popover({ trigger, children, align = 'left', className }: { trig
     <div ref={ref} className="relative">
       {trigger({ open, toggle: () => setOpen((o) => !o) })}
       {open && (
-        <div className={cx('absolute z-40 mt-1.5 animate-fade-in rounded-xl border border-slate-200 bg-white shadow-lg', align === 'right' ? 'right-0' : 'left-0', className ?? 'w-56')}>
+        <div className={cx('glass-overlay absolute z-40 mt-1.5 animate-fade-in rounded-xl border border-slate-200 bg-white shadow-lg', align === 'right' ? 'right-0' : 'left-0', className ?? 'w-56')}>
           {children(() => setOpen(false))}
         </div>
       )}
