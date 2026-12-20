@@ -110,13 +110,13 @@ export function analyticsRoutes(app: FastifyInstance, s: Services): void {
 
   // ---------- dashboards ----------
 
-  app.get('/api/dashboards', async (req) => {
+  app.get('/api/dashboards', reads, async (req) => {
     principalOf(req);
     return s.analytics.listDashboards();
   });
 
   /** Dashboard with every widget's report evaluated for the caller (widgets fail individually). */
-  app.get('/api/dashboards/:id', async (req) => s.analytics.renderDashboard(principalOf(req), params(req).id!, query(req).deferLabelLimit === '1'));
+  app.get('/api/dashboards/:id', reads, async (req) => s.analytics.renderDashboard(principalOf(req), params(req).id!, query(req).deferLabelLimit === '1'));
 
   app.post('/api/dashboards', async (req, reply) => {
     const p = analyst(req);

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import type { DeploymentRecord, OrganizationInfo, SandboxInfo, SandboxType } from '@titoforce/shared';
 import type { Config } from '../config.ts';
 import { type Db, openDatabase } from '../db/database.ts';
@@ -43,7 +43,7 @@ export interface CreateOrganizationInput {
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 function newTenantId(): string {
   let id = '';
-  for (const b of randomBytes(12)) id += ID_ALPHABET[b % 36];
+  for (let i = 0; i < 12; i++) id += ID_ALPHABET[randomInt(ID_ALPHABET.length)];
   return id;
 }
 
