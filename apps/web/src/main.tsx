@@ -6,6 +6,7 @@ import { ApiError, isNativeApp, onUnauthorized } from './api.ts';
 import { FeedbackProvider } from './components/feedback.tsx';
 import { initI18n, onLocaleChange } from './i18n/index.ts';
 import './index.css';
+import { initAppearance } from './lib/appearance.ts';
 import { router } from './router.tsx';
 
 const queryClient = new QueryClient({
@@ -33,6 +34,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator && !isNativeApp()) {
   window.addEventListener('load', () => void navigator.serviceWorker.register('/sw.js').catch(() => undefined));
 }
 
+initAppearance();
 void initI18n().then(() =>
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

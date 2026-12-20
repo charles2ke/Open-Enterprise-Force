@@ -10,6 +10,7 @@ import { AuthenticatorSetup, CodeField, RecoveryCodes } from '../components/mfa.
 import { CalendarFeedCard, ConnectedAccountsCard, OAuthReturnNotice, PhoneCard } from '../components/settings/IntegrationSettings.tsx';
 import { Avatar, Badge, Button, Card, cx, ErrorBanner, FormField, KeyValue, Loading, Modal, ObjectTile } from '../components/ui.tsx';
 import { browserLocale, forgetStoredLocale, isLocale, type Locale, LOCALES, type MessageKey, setLocale, t, tx } from '../i18n/index.ts';
+import { setSolid } from '../lib/appearance.ts';
 import { formatDateTime } from '../lib/format.ts';
 import { objectPerm, useAiStatus, useApps, useAuth, useCurrentApp, useObjects, usePermissions } from '../lib/hooks.ts';
 
@@ -578,6 +579,17 @@ export default function Settings() {
               })
             : t('settings.profile.askAdmin')}
         </p>
+      </Card>
+      <Card title={t('settings.appearance.title')}>
+        <label className="flex min-h-9 cursor-pointer items-center gap-3 text-sm">
+          <input
+            type="checkbox"
+            className="size-5 shrink-0 accent-indigo-700"
+            defaultChecked={document.documentElement.hasAttribute('data-solid')}
+            onChange={(e) => setSolid(e.currentTarget.checked)}
+          />
+          {t('settings.appearance.solid')}
+        </label>
       </Card>
       <ConnectedAccountsCard />
       <Card

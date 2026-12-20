@@ -63,6 +63,11 @@ export default {
     turnedOff: 'Two-factor authentication is off',
   },
 
+  appearance: {
+    title: 'Appearance',
+    solid: 'Use solid backgrounds instead of translucent glass in this browser',
+  },
+
   language: {
     title: 'Language',
     help: 'The language of titoForce on every device you sign in to. Labels that your administrators have not translated stay in English.',

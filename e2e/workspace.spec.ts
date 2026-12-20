@@ -1,6 +1,45 @@
 import { expect, test } from '@playwright/test';
 import { signIn, snap } from './helpers.ts';
 
+test('solid backgrounds can be toggled by keyboard and persist in this browser', async ({ page }) => {
+  await signIn(page, 'maria');
+  await page.goto('/settings');
+  const solid = page.getByRole('checkbox', { name: 'Use solid backgrounds' });
+  const card = page.locator('.card').filter({ has: solid });
+  await expect(solid).not.toBeChecked();
+  await expect(card).toHaveCSS('background-color', /^rgba\(.+, 0\.\d+\)$/);
+  await snap(page, 'settings-glass');
+
+  await solid.focus();
+  await page.keyboard.press('Space');
+  await expect(solid).toBeChecked();
+  await expect(solid).toHaveCSS('outline-style', 'solid');
+  await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.reload();
+  await expect(solid).toBeChecked();
+  await expect(page.getByRole('banner')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await snap(page, 'settings-solid');
+  await solid.uncheck();
+  await expect(card).toHaveCSS('background-image', /linear-gradient/);
+});
+
+test('system accessibility preferences override glass without changing the saved choice', async ({ page }) => {
+  await signIn(page, 'maria');
+  await page.goto('/settings');
+  const banner = page.getByRole('banner');
+  await expect(banner).toHaveCSS('background-image', /linear-gradient/);
+  await page.emulateMedia({ contrast: 'more' });
+  await expect(banner).toHaveCSS('background-image', 'none');
+  await page.emulateMedia({ contrast: 'no-preference', forcedColors: 'active' });
+  await expect(banner).toHaveCSS('background-image', 'none');
+  await page.emulateMedia({ forcedColors: 'none' });
+  await expect(banner).toHaveCSS('background-image', /linear-gradient/);
+  const session = await page.context().newCDPSession(page);
+  await session.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
+  await expect(banner).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(page.getByRole('checkbox', { name: 'Use solid backgrounds' })).not.toBeChecked();
+});
+
 test('answers a pipeline question with the offline agent engine', async ({ page }) => {
   await signIn(page, 'maria');
   await page.goto('/app/sales');

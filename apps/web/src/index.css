@@ -99,6 +99,9 @@
   .placeholder\:text-slate-400::placeholder {
     color: var(--color-slate-700);
   }
+  .text-indigo-600 {
+    color: var(--color-indigo-800);
+  }
 
   :is(header, aside, section, div, ul, article, form, p).bg-white {
     background-color: var(--pane);
