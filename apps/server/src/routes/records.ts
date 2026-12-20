@@ -15,6 +15,7 @@ const bulk = z.discriminatedUnion('action', [
 ]);
 
 export function recordRoutes(app: FastifyInstance, s: Services): void {
+  const reads = { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } };
   const withRefs = async (p: Principal, record: CrmRecord): Promise<RecordResponse> => ({ record, refs: await s.records.resolveRefs(p, [record]) });
 
   /** Applies a saved list view: its filters are ANDed with the request's own and its sort is the default. */
@@ -113,7 +114,7 @@ export function recordRoutes(app: FastifyInstance, s: Services): void {
   });
 
   /** Related lists of the user's page layout, in its order, labelled in the user's language. */
-  app.get('/api/records/:object/:id/related', async (req) => {
+  app.get('/api/records/:object/:id/related', reads, async (req) => {
     const { object, id } = params(req);
     const layout = await s.layouts.forRole(object!, auth(req).user.roleId);
     const tr = await s.translations.translator(localeOf(req));

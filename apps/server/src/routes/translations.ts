@@ -13,12 +13,12 @@ const localeParam = (value: string | undefined) => {
 
 /** Setup → Translations: administrators translate object, field, picklist, section and app labels. */
 export function translationRoutes(app: FastifyInstance, s: Services): void {
-  app.get('/api/translations', async (req) => {
+  app.get('/api/translations', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req) => {
     assertSetup(principalOf(req));
     return s.translations.entries(localeParam(query(req).locale));
   });
 
-  app.put('/api/translations/:locale', async (req) => {
+  app.put('/api/translations/:locale', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
     assertSetup(principalOf(req));
     return s.translations.save(localeParam(params(req).locale), parse(schemas.saveTranslations, req.body).entries);
   });

@@ -51,7 +51,7 @@ export function operatorRoutes(app: FastifyInstance, platform: Platform): void {
 
   app.get('/api/operator/session', route, async (req): Promise<OperatorSession> => ({ operator: await signedIn(req) }));
 
-  app.post('/api/operator/login', route, async (req, reply): Promise<OperatorSession> => {
+  app.post('/api/operator/login', { config: { operator: true, rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply): Promise<OperatorSession> => {
     const operators = store();
     const body = parse(schemas.operatorLogin, req.body);
     const accountKey = body.email.trim().toLowerCase();

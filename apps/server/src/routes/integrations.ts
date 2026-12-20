@@ -211,7 +211,7 @@ export function integrationRoutes(app: FastifyInstance, s: Services, platform: P
     return state;
   });
 
-  app.get('/api/calls/:id', async (req) => integrations().telephony.get(principalOf(req), params(req).id!));
+  app.get('/api/calls/:id', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req) => integrations().telephony.get(principalOf(req), params(req).id!));
 
   // ---------- text messages ----------
 

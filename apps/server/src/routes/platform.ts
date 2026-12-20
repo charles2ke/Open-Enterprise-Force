@@ -15,10 +15,12 @@ const nullsToUndefined = <T extends object>(o: T): T => Object.fromEntries(Objec
 const ROLE_ID = /^[a-z][a-z0-9_]{1,39}$/;
 
 export function platformRoutes(app: FastifyInstance, s: Services): void {
+  const reads = { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } };
+
   // ---------- metadata (objects & fields) ----------
 
   // Labels are translated into the requester's language unless `?raw=1` (Setup edits the English originals).
-  app.get('/api/objects', async (req) => {
+  app.get('/api/objects', reads, async (req) => {
     const p = principalOf(req);
     const tr = await s.translations.translator(localeOf(req));
     return s.metadata
@@ -109,7 +111,7 @@ export function platformRoutes(app: FastifyInstance, s: Services): void {
 
   // ---------- apps (navigation) ----------
 
-  app.get('/api/apps', async (req) => {
+  app.get('/api/apps', reads, async (req) => {
     const tr = await s.translations.translator(localeOf(req));
     return (await s.apps.list(principalOf(req))).map((a) => tr.app(a));
   });
