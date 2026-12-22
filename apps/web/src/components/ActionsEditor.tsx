@@ -6,6 +6,7 @@ import { api, qs } from '../api.ts';
 import { t, tx } from '../i18n/index.ts';
 import { isEditable } from '../lib/format.ts';
 import { useAgents, useObjects, usePermissions } from '../lib/hooks.ts';
+import { connectorKindLabel, useAvailableConnectors } from '../lib/integrations.ts';
 import { FieldInput, UserSelect } from './FieldInput.tsx';
 import { Button, cx, FormField, IconButton, MenuItem, Popover } from './ui.tsx';
 
@@ -31,6 +32,9 @@ export const ACTION_LABELS: Record<AutomationActionType, string> = {
   },
   get submit_approval() {
     return t('setupAutomations.actionTypes.submitApproval');
+  },
+  get post_message() {
+    return t('connectors.automation.actionType');
   },
 };
 
@@ -78,6 +82,10 @@ export function actionsProblem(actions: AutomationAction[], itemLabel = t('setup
         if (!/^https?:\/\/\S+$/i.test(a.url)) return t('setupAutomations.problems.enterUrl', { item: n });
         break;
       case 'submit_approval':
+        break;
+      case 'post_message':
+        if (!a.connectorId) return t('connectors.automation.problemConnector', { item: n });
+        if (!a.text.trim()) return t('connectors.automation.problemText', { item: n });
         break;
     }
   }
@@ -131,6 +139,8 @@ function blankAction(type: AutomationActionType, object: ObjectDef, agentId: str
       return { type, url: '', method: 'POST' };
     case 'submit_approval':
       return { type, comment: '' };
+    case 'post_message':
+      return { type, connectorId: '', text: '' };
   }
 }
 
@@ -389,6 +399,7 @@ function ActionBody({ object, action, onChange }: { object: ObjectDef; action: A
     queryFn: () => api.get<ApprovalProcessDef[]>(`/api/approval-processes${qs({ object: object.apiName })}`),
     enabled: action.type === 'submit_approval',
   });
+  const connectors = useAvailableConnectors();
   const [polyTarget, setPolyTarget] = useState<string | null>(null);
   const objectDef = (name: string | null | undefined) => (name ? objects.data?.find((o) => o.apiName === name) : undefined);
 
@@ -537,6 +548,26 @@ function ActionBody({ object, action, onChange }: { object: ObjectDef; action: A
           </FormField>
           <FormField label={t('setupAutomations.submitApproval.comment')} htmlFor={ids.c} help={t('setupAutomations.submitApproval.commentHelp')}>
             <input id={ids.c} className="input" value={action.comment ?? ''} onChange={(e) => onChange({ ...action, comment: e.target.value })} />
+          </FormField>
+        </div>
+      );
+    }
+    case 'post_message': {
+      const list = (connectors.data ?? []).filter((c) => c.kind === 'slack' || c.kind === 'teams');
+      return (
+        <div className="space-y-3">
+          <FormField label={t('connectors.automation.connector')} htmlFor={ids.a} required help={!connectors.isLoading && !list.length ? t('connectors.automation.noConnectors') : undefined}>
+            <select id={ids.a} className="input sm:w-72" value={action.connectorId} onChange={(e) => onChange({ ...action, connectorId: e.target.value })}>
+              {!list.some((c) => c.id === action.connectorId) && <option value={action.connectorId}>{action.connectorId || t('connectors.automation.chooseConnector')}</option>}
+              {list.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} · {connectorKindLabel(c.kind)}
+                </option>
+              ))}
+            </select>
+          </FormField>
+          <FormField label={t('connectors.automation.text')} htmlFor={ids.b} required help={t('connectors.automation.textHelp', { example: '{{record.name}}' })}>
+            <textarea id={ids.b} className="input" rows={3} maxLength={2000} value={action.text} onChange={(e) => onChange({ ...action, text: e.target.value })} />
           </FormField>
         </div>
       );

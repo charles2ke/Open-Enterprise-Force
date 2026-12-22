@@ -48,6 +48,7 @@ import setupJoinedTables from './setupJoinedTables.ts';
 import setupGraphql from './setupGraphql.ts';
 import inbox from './inbox.ts';
 import operator from './operator.ts';
+import connectors from './connectors.ts';
 
 const messages: Translation = {
   common,
@@ -99,6 +100,7 @@ const messages: Translation = {
   setupGraphql,
   inbox,
   operator,
+  connectors,
 };
 
 export default messages;

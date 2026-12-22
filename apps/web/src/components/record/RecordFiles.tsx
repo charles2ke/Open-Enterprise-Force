@@ -1,13 +1,13 @@
-import type { AttachmentDTO, CrmRecord, ObjectDef } from '@titoforce/shared';
+import type { AttachmentDTO, ConnectedAccountDTO, CrmRecord, ObjectDef, SaveToCloudRequest, SaveToCloudResult } from '@titoforce/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { File, FileArchive, FileImage, FileSpreadsheet, FileText, type LucideIcon, Paperclip, Trash2, Upload } from 'lucide-react';
+import { CloudUpload, File, FileArchive, FileImage, FileSpreadsheet, FileText, type LucideIcon, Paperclip, Trash2, Upload } from 'lucide-react';
 import { type DragEvent, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api, errorMessage } from '../../api.ts';
 import { t, tx } from '../../i18n/index.ts';
 import { formatDateTime, relativeTime } from '../../lib/format.ts';
 import { usePermissions } from '../../lib/hooks.ts';
-import { formatBytes, readAsDataUrl, useIntegrationStatus } from '../../lib/integrations.ts';
+import { formatBytes, readAsDataUrl, useConnectedAccounts, useIntegrationStatus } from '../../lib/integrations.ts';
 import { useConfirm, useToast } from '../feedback.tsx';
 import { Button, Card, cx, ErrorBanner, IconButton, Loading } from '../ui.tsx';
 
@@ -36,6 +36,9 @@ export function FilesCard({ def, record }: { def: ObjectDef; record: CrmRecord }
   const toast = useToast();
   const confirm = useConfirm();
   const files = useRecordFiles(def, record);
+  const accounts = useConnectedAccounts();
+  // Google and Microsoft accounts the user allowed to store files (Google Drive, OneDrive).
+  const drives = (accounts.data ?? []).filter((a) => a.capabilities.files && (a.provider === 'google' || a.provider === 'microsoft'));
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const canEdit = perms.canEdit(record);
@@ -61,6 +64,14 @@ export function FilesCard({ def, record }: { def: ObjectDef; record: CrmRecord }
     onSuccess: (_r, f) => toast.success(t('recordFiles.deleted', { name: f.fileName })),
     onError: (err) => toast.error(errorMessage(err)),
     onSettled: refresh,
+  });
+
+  const driveName = (a: ConnectedAccountDTO) => t(a.provider === 'google' ? 'connectors.files.googleDrive' : 'connectors.files.oneDrive');
+  const saveToCloud = useMutation({
+    mutationFn: ({ file, account }: { file: AttachmentDTO; account: ConnectedAccountDTO }) =>
+      api.post<SaveToCloudResult>(`/api/attachments/${encodeURIComponent(file.id)}/save-to-cloud`, { accountId: account.id } satisfies SaveToCloudRequest),
+    onSuccess: (r, { account }) => toast.success(t('connectors.files.saved', { name: r.name, provider: driveName(account) })),
+    onError: (err) => toast.error(errorMessage(err)),
   });
 
   const pick = (list: FileList | null) => {
@@ -137,6 +148,15 @@ export function FilesCard({ def, record }: { def: ObjectDef; record: CrmRecord }
                       · <span title={formatDateTime(f.createdAt)}>{relativeTime(f.createdAt)}</span>
                     </p>
                   </div>
+                  {drives.map((a) => (
+                    <IconButton
+                      key={a.id}
+                      icon={CloudUpload}
+                      label={`${t('connectors.files.saveTo', { name: f.fileName, provider: driveName(a) })}${drives.length > 1 ? ` (${a.address ?? a.label})` : ''}`}
+                      disabled={saveToCloud.isPending}
+                      onClick={() => saveToCloud.mutate({ file: f, account: a })}
+                    />
+                  ))}
                   {canEdit && !f.activity && <IconButton icon={Trash2} label={t('recordFiles.delete', { name: f.fileName })} disabled={remove.isPending} onClick={() => void onDelete(f)} />}
                 </li>
               );

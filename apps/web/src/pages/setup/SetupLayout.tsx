@@ -1,6 +1,7 @@
 import type { OrganizationInfo } from '@titoforce/shared';
 import {
   Bot,
+  Cable,
   Braces,
   Database,
   FileText,
@@ -64,6 +65,7 @@ const GROUPS: { label: MessageKey; items: Section[] }[] = [
       { id: 'integrations', label: 'setup.nav.integrations', icon: Plug, allowed: admin },
       { id: 'email-templates', label: 'setup.nav.emailTemplates', icon: FileText, allowed: admin },
       { id: 'shared-inboxes', label: 'setup.nav.sharedInboxes', icon: Mails, allowed: admin },
+      { id: 'connectors', label: 'connectors.nav', icon: Cable, allowed: admin },
     ],
   },
   {

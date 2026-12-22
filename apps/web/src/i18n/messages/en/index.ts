@@ -47,6 +47,7 @@ import setupJoinedTables from './setupJoinedTables.ts';
 import setupGraphql from './setupGraphql.ts';
 import inbox from './inbox.ts';
 import operator from './operator.ts';
+import connectors from './connectors.ts';
 
 /** English source catalog: one namespace per UI area. */
 export default {
@@ -99,4 +100,5 @@ export default {
   setupGraphql,
   inbox,
   operator,
+  connectors,
 };

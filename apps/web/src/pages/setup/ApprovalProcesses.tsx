@@ -14,7 +14,7 @@ import { inSentence, type MessageKey, t } from '../../i18n/index.ts';
 import { useObjects, useUsers } from '../../lib/hooks.ts';
 
 // The server validates process actions without any agents, so "Run AI agent" is never accepted here.
-const SUBMIT_TYPES: AutomationActionType[] = ['update_record', 'update_related', 'create_record', 'notify', 'webhook'];
+const SUBMIT_TYPES: AutomationActionType[] = ['update_record', 'update_related', 'create_record', 'notify', 'webhook', 'post_message'];
 const DECISION_TYPES: AutomationActionType[] = [...SUBMIT_TYPES, 'submit_approval'];
 const PATH_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){0,4}$/;
 const CUSTOM = '__custom';

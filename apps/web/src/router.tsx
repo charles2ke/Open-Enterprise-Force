@@ -57,6 +57,7 @@ const SetupRuns = lazy(() => import('./pages/setup/Runs.tsx'));
 const SetupIntegrations = lazy(() => import('./pages/setup/Integrations.tsx'));
 const SetupEmailTemplates = lazy(() => import('./pages/setup/EmailTemplates.tsx'));
 const SetupSharedInboxes = lazy(() => import('./pages/setup/SharedInboxes.tsx'));
+const SetupConnectors = lazy(() => import('./pages/setup/Connectors.tsx'));
 const SharedInbox = lazy(() => import('./pages/SharedInbox.tsx'));
 const SetupTranslations = lazy(() => import('./pages/setup/Translations.tsx'));
 const SetupSandboxes = lazy(() => import('./pages/setup/Sandboxes.tsx'));
@@ -116,6 +117,7 @@ export const router = createBrowserRouter([
               { path: 'integrations', element: page(SetupIntegrations) },
               { path: 'email-templates', element: page(SetupEmailTemplates) },
               { path: 'shared-inboxes', element: page(SetupSharedInboxes) },
+              { path: 'connectors', element: page(SetupConnectors) },
               { path: 'translations', element: page(SetupTranslations) },
               { path: 'sandboxes', element: page(SetupSandboxes) },
               { path: 'sandboxes/:id', element: page(SetupSandboxDeploy) },

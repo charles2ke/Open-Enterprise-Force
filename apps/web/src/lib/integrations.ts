@@ -1,5 +1,5 @@
 import { type QueryClient, useQuery } from '@tanstack/react-query';
-import type { CALL_OUTCOMES, ConnectedAccountDTO, CrmRecord, IntegrationProvider, IntegrationStatus, ObjectDef } from '@titoforce/shared';
+import type { CALL_OUTCOMES, ConnectedAccountDTO, ConnectorKind, ConnectorRef, CrmRecord, IntegrationProvider, IntegrationStatus, ObjectDef } from '@titoforce/shared';
 import { api } from '../api.ts';
 import { intlLocale, t } from '../i18n/index.ts';
 
@@ -80,3 +80,22 @@ export const splitAddresses = (text: string): string[] =>
     .split(/[,;\s]+/)
     .map((a) => a.trim())
     .filter(Boolean);
+
+/** Enabled connectors (Slack, Microsoft Teams, TitoDocs) everyone may share to; their names only. */
+export function useAvailableConnectors() {
+  return useQuery({ queryKey: ['connectors', 'available'], queryFn: () => api.get<ConnectorRef[]>('/api/connectors/available'), staleTime: 60_000 });
+}
+
+export const connectorKindLabel = (kind: ConnectorKind): string => t(`connectors.kind.${kind}`);
+
+/** Saves a response as a file (for downloads that need the API's authentication, e.g. in the native app). */
+export function saveBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

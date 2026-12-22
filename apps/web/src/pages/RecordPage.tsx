@@ -12,6 +12,7 @@ import { DetailsPanel, PathBar } from '../components/record/RecordDetails.tsx';
 import { FilesCard } from '../components/record/RecordFiles.tsx';
 import { RelatedLists, useRelated } from '../components/record/RecordRelated.tsx';
 import { ConvertLeadModal } from '../components/record/ConvertLeadModal.tsx';
+import { type ConnectDialog, ConnectDialogs, ConnectMenuItems } from '../components/record/RecordConnect.tsx';
 import { PresenceBar } from '../components/record/Presence.tsx';
 import { RecordFormModal } from '../components/RecordForm.tsx';
 import { Button, EmptyState, ErrorBanner, Loading, MenuItem, ObjectTile, Popover, Tabs } from '../components/ui.tsx';
@@ -94,6 +95,7 @@ function RecordBody({ def, record, refs, layout }: { def: ObjectDef; record: Crm
   const [editing, setEditing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [converting, setConverting] = useState(false);
+  const [connect, setConnect] = useState<ConnectDialog | null>(null);
   const related = useRelated(def, record);
   const processes = useApprovalProcesses(def.apiName);
   const approvals = useRecordApprovals(record.id);
@@ -161,7 +163,7 @@ function RecordBody({ def, record, refs, layout }: { def: ObjectDef; record: Crm
             </Button>
             <Popover
               align="right"
-              className="w-56"
+              className="w-64"
               trigger={({ toggle, open }) => (
                 <button type="button" onClick={toggle} aria-expanded={open} aria-label={t('common.moreActions')} className="inline-flex size-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
                   <Ellipsis className="size-4" />
@@ -199,6 +201,7 @@ function RecordBody({ def, record, refs, layout }: { def: ObjectDef; record: Crm
                   >
                     {t('record.page.showRelated')}
                   </MenuItem>
+                  <ConnectMenuItems def={def} record={record} close={close} onOpen={setConnect} />
                   {canDelete && (
                     <MenuItem
                       icon={Trash2}
@@ -244,6 +247,7 @@ function RecordBody({ def, record, refs, layout }: { def: ObjectDef; record: Crm
       {editing && <RecordFormModal object={def.apiName} record={record} refs={refs} open onClose={() => setEditing(false)} />}
       {submitting && processes.data && <SubmitApprovalModal record={record} processes={processes.data} onClose={() => setSubmitting(false)} />}
       {converting && <ConvertLeadModal lead={record} onClose={() => setConverting(false)} />}
+      <ConnectDialogs dialog={connect} def={def} record={record} onClose={() => setConnect(null)} />
     </div>
   );
 }
