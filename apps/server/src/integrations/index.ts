@@ -20,8 +20,10 @@ import type { RecordService } from '../platform/records.ts';
 import type { UserService } from '../platform/users.ts';
 import { AppError, chunk, placeholders } from '../util.ts';
 import { type Account, AccountService } from './accounts.ts';
+import { AppIntegrations } from './apps.ts';
 import { AttachmentService } from './attachments.ts';
 import { attendeeList, CalendarService } from './calendar.ts';
+import { ConnectorService } from './connectors.ts';
 import { SecretBox } from './crypto.ts';
 import { InboxService } from './inboxes.ts';
 import { defaultImapFactory, defaultTransportFactory, MailService } from './mail.ts';
@@ -73,6 +75,8 @@ export class IntegrationService {
   readonly calendar: CalendarService;
   readonly telephony: TelephonyService;
   readonly sms: SmsService;
+  readonly connectors: ConnectorService;
+  readonly apps: AppIntegrations;
   private db: Db;
   private metadata: MetadataService;
   private users: UserService;
@@ -150,6 +154,18 @@ export class IntegrationService {
       telephony: this.telephony,
       fetchImpl,
     });
+    this.connectors = new ConnectorService({ db: deps.db, cfg: deps.cfg, secrets: this.secrets, metadata: deps.metadata, records: deps.records, fetchImpl });
+    this.apps = new AppIntegrations({
+      db: deps.db,
+      cfg: deps.cfg,
+      metadata: deps.metadata,
+      records: deps.records,
+      users: deps.users,
+      accounts: this.accounts,
+      attachments: this.attachments,
+      mail: this.mail,
+      fetchImpl,
+    });
     deps.records.enrichTimeline = (items, activities) => this.enrichTimeline(items, activities);
   }
 
@@ -186,6 +202,7 @@ export class IntegrationService {
       emailTracking: await emailTrackingEnabled(this.db),
       inboxes: userId && principal.type === 'user' ? await this.inboxes.refsFor(userId) : [],
       calendarFeed: { enabled: userId ? await this.calendar.feedEnabled(userId) : false },
+      jarvisFeed: { enabled: userId ? await this.apps.jarvisFeedEnabled(userId) : false },
       syncIntervalMinutes: this.cfg.syncIntervalMinutes,
       attachmentMaxBytes: this.cfg.attachmentMaxBytes,
       allowPrivateNetwork: this.cfg.allowPrivateNetwork,

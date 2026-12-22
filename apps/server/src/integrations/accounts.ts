@@ -177,9 +177,9 @@ export class AccountService {
       case 'microsoft':
         return capabilitiesFromScope(a.provider, a.settings.scope ?? '');
       case 'imap':
-        return { sendEmail: !!a.settings.smtpHost, syncEmail: true, calendar: false, exportEvents: false };
+        return { sendEmail: !!a.settings.smtpHost, syncEmail: true, calendar: false, exportEvents: false, files: false };
       default:
-        return { sendEmail: false, syncEmail: false, calendar: true, exportEvents: false };
+        return { sendEmail: false, syncEmail: false, calendar: true, exportEvents: false, files: false };
     }
   }
 

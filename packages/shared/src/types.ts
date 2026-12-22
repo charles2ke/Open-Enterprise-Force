@@ -414,7 +414,9 @@ export type AutomationAction =
   | { type: 'notify'; to: string; title: string; body?: string }
   | { type: 'run_agent'; agentId: string; prompt: string }
   | { type: 'webhook'; url: string; method?: 'POST' | 'PUT' }
-  | { type: 'submit_approval'; processId?: string; comment?: string };
+  | { type: 'submit_approval'; processId?: string; comment?: string }
+  /** Posts to a Slack or Microsoft Teams connector. */
+  | { type: 'post_message'; connectorId: string; text: string };
 
 export type AutomationActionType = AutomationAction['type'];
 
@@ -776,7 +778,7 @@ export interface ConnectedAccountDTO {
   label: string;
   address: string | null;
   /** What this account can do: send and sync mail, sync calendars. */
-  capabilities: { sendEmail: boolean; syncEmail: boolean; calendar: boolean; exportEvents: boolean };
+  capabilities: { sendEmail: boolean; syncEmail: boolean; calendar: boolean; exportEvents: boolean; files: boolean };
   settings: ConnectedAccountSettings;
   status: 'active' | 'error';
   syncing: boolean;
@@ -825,6 +827,8 @@ export interface IntegrationStatus {
   /** Shared inboxes the user works in (they can send from them). */
   inboxes: SharedInboxRef[];
   calendarFeed: { enabled: boolean };
+  /** The user's Jarvis knowledge link (a plain-text briefing of their open work). */
+  jarvisFeed: { enabled: boolean };
   syncIntervalMinutes: number;
   attachmentMaxBytes: number;
   allowPrivateNetwork: boolean;
@@ -855,6 +859,94 @@ export interface AdminIntegrationStatus {
 
 export interface IntegrationSettingsInput {
   emailTracking?: boolean;
+}
+
+// ---------- Connectors (organization-wide connections to other apps) ----------
+
+/** Slack, Microsoft Teams and TitoDocs (charles2ke/TITO-Docs). */
+export type ConnectorKind = 'slack' | 'teams' | 'tito_docs';
+export type TitoDocsLinkAccess = 'none' | 'view' | 'comment' | 'edit';
+
+/** Settings that are not secret (shown to administrators). */
+export interface ConnectorSettings {
+  /** Slack: post with a bot token to a channel, or to an incoming webhook (its channel is fixed by Slack). */
+  mode?: 'bot' | 'webhook';
+  /** Slack (bot): channel name or id, e.g. #sales or C0123456789. */
+  channel?: string | null;
+  /** TitoDocs: the server address, e.g. https://docs.example.com. */
+  baseUrl?: string | null;
+  /** TitoDocs: the account that creates documents. */
+  username?: string | null;
+  /** TitoDocs: who can open created documents with their link. */
+  linkAccess?: TitoDocsLinkAccess;
+}
+
+/** Secrets, write-only: they are encrypted and never returned. Leave them out of an update to keep the stored ones. */
+export interface ConnectorSecrets {
+  /** Slack or Teams incoming webhook / Workflows URL. */
+  webhookUrl?: string;
+  /** Slack bot token (xoxb-…). */
+  botToken?: string;
+  /** TitoDocs account password. */
+  password?: string;
+}
+
+export interface ConnectorInput {
+  kind: ConnectorKind;
+  name: string;
+  enabled?: boolean;
+  settings?: ConnectorSettings;
+  secrets?: ConnectorSecrets;
+}
+
+export interface ConnectorDTO {
+  id: string;
+  kind: ConnectorKind;
+  name: string;
+  enabled: boolean;
+  settings: ConnectorSettings;
+  /** Where a webhook posts (its host only: the full URL is a secret). */
+  target: string | null;
+  lastUsedAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** What every user may see of enabled connectors (to share records and create documents). */
+export interface ConnectorRef {
+  id: string;
+  kind: ConnectorKind;
+  name: string;
+}
+
+export interface ConnectorTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface ShareRecordRequest {
+  connectorId: string;
+  note?: string | null;
+}
+
+export interface CreateDocumentResult {
+  url: string;
+  activityId: string;
+}
+
+export interface SendToKindleRequest {
+  to: string;
+}
+
+export interface SaveToCloudRequest {
+  accountId: string;
+}
+
+export interface SaveToCloudResult {
+  provider: 'google' | 'microsoft';
+  name: string;
+  url: string | null;
 }
 
 export interface AttachmentRef {

@@ -7,6 +7,7 @@ type Table = (typeof TABLES)[number];
 /**
  * Never copied: sign-in state, and each user's connected mailboxes and calendars (with their credentials) and calendar
  * feed links, so a sandbox neither syncs nor publishes anyone's mail or calendar. Shared inboxes are mailboxes too.
+ * Connectors (with their credentials) and Jarvis links stay in production too, so a sandbox never posts to Slack or Teams.
  */
 type NotCopied =
   | 'sessions'
@@ -18,6 +19,8 @@ type NotCopied =
   | 'shared_inbox_members'
   | 'inbox_conversations'
   | 'inbox_messages'
+  | 'connectors'
+  | 'jarvis_feeds'
   | 'schema_migrations';
 
 /**

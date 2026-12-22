@@ -184,6 +184,22 @@ export function resolveAiConfig(env: NodeJS.ProcessEnv): AiConfig {
     const baseUrl = explicit ? explicit.replace(/\/+$/, '') : bedrockBaseUrl(env, requested === 'openai' ? '/openai/v1' : '/anthropic/v1');
     return { provider: requested, apiKey: null, baseUrl, model: env.TITO_AI_MODEL || DEFAULT_MODELS[requested], ...tuning, awsIam };
   }
+  // SI serves an OpenAI-compatible API (/v1/chat/completions with tools) at its own address.
+  if (requested === 'si') {
+    const raw = env.TITO_SI_URL?.trim();
+    if (!raw) throw new Error('TITO_AI_PROVIDER=si needs TITO_SI_URL (the address of the SI server, e.g. https://si.example.com)');
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw new Error(`TITO_SI_URL is not a valid URL: ${raw}`);
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('TITO_SI_URL must be an http(s) URL');
+    const model = env.TITO_AI_MODEL?.trim();
+    if (!model) throw new Error('TITO_AI_PROVIDER=si needs TITO_AI_MODEL (a model id from GET /v1/models on the SI server)');
+    const base = `${url.origin}${url.pathname}`.replace(/\/+$/, '');
+    return { provider: 'openai', apiKey: env.TITO_SI_API_KEY?.trim() || null, baseUrl: base.endsWith('/v1') ? base : `${base}/v1`, model, ...tuning };
+  }
   // Ergo is never auto-detected: other Bedrock tools read the same key variable, so a key alone doesn't ask for Ergo.
   if (requested === 'ergo') {
     if (!env.AWS_BEARER_TOKEN_BEDROCK) return offline();

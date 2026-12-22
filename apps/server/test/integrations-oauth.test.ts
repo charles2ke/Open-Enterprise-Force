@@ -240,7 +240,7 @@ describe('Google accounts', () => {
       access_type: 'offline',
       prompt: 'consent',
     });
-    expect(authorize.searchParams.get('scope')!.split(' ')).toEqual(expect.arrayContaining([`${G}gmail.send`, `${G}gmail.readonly`, `${G}calendar.events`]));
+    expect(authorize.searchParams.get('scope')!.split(' ')).toEqual(expect.arrayContaining([`${G}gmail.send`, `${G}gmail.readonly`, `${G}calendar.events`, `${G}drive.file`]));
     expect(outcome).toEqual({ connected: ADDRESS });
 
     const token = Object.fromEntries(new URLSearchParams(http.find('POST', GOOGLE_TOKEN)[0]!.body));
@@ -668,7 +668,7 @@ describe('Microsoft accounts', () => {
       client_id: 'microsoft-client',
       redirect_uri: 'https://crm.example.com/api/integrations/oauth/microsoft/callback',
       response_type: 'code',
-      scope: 'offline_access openid email profile User.Read Mail.Read Mail.Send Calendars.ReadWrite',
+      scope: 'offline_access openid email profile User.Read Mail.Read Mail.Send Calendars.ReadWrite Files.ReadWrite',
       code_challenge_method: 'S256',
       prompt: 'select_account',
     });
@@ -679,7 +679,7 @@ describe('Microsoft accounts', () => {
       code: 'ms-code-1',
       client_id: 'microsoft-client',
       client_secret: 'microsoft-secret',
-      scope: 'offline_access openid email profile User.Read Mail.Read Mail.Send Calendars.ReadWrite',
+      scope: 'offline_access openid email profile User.Read Mail.Read Mail.Send Calendars.ReadWrite Files.ReadWrite',
     });
     expect(challengeOf(token.code_verifier!)).toBe(authorize.searchParams.get('code_challenge'));
 
@@ -784,11 +784,11 @@ describe('Microsoft accounts', () => {
       client_secret: 'microsoft-secret',
       grant_type: 'refresh_token',
       refresh_token: 'ms-refresh-1',
-      scope: 'offline_access openid email profile User.Read Mail.Read Mail.Send Calendars.ReadWrite',
+      scope: 'offline_access openid email profile User.Read Mail.Read Mail.Send Calendars.ReadWrite Files.ReadWrite',
     });
     expect(await credentials(accountId)).toMatchObject({ accessToken: 'ms-access-2', refreshToken: 'ms-refresh-2' });
     // Scopes without the resource prefix mean the same permissions.
-    expect((await james('GET', '/api/integrations/accounts')).json()[0].capabilities).toEqual({ sendEmail: true, syncEmail: true, calendar: true, exportEvents: true });
+    expect((await james('GET', '/api/integrations/accounts')).json()[0].capabilities).toEqual({ sendEmail: true, syncEmail: true, calendar: true, exportEvents: true, files: false });
   });
 
   it('shows the first line of an expired sign-in and recovers when the user connects again', async () => {
