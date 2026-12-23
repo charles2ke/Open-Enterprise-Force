@@ -3,7 +3,7 @@ import type { AutomationAction, AutomationDef, CrmRecord, FieldDef, ObjectDef, R
 import type { IntegrationsConfig } from '../config.ts';
 import type { Db } from '../db/database.ts';
 import type { MetadataService } from '../platform/metadata.ts';
-import { objectPermission, type Principal } from '../platform/principal.ts';
+import { canSeeField, objectPermission, type Principal } from '../platform/principal.ts';
 import type { RecordService } from '../platform/records.ts';
 import type { UserService } from '../platform/users.ts';
 import { AppError, badRequest, forbidden, nowIso, RateLimiter, truncate } from '../util.ts';
@@ -272,8 +272,17 @@ export class AppIntegrations {
     ];
     const mine = { field: 'owner_id', op: 'eq' as const, value: row.user_id };
     const section = async (object: string, heading: string, rules: { field: string; op: 'eq' | 'neq' | 'in' | 'not_in'; value: unknown }[], sort: string, line: (r: CrmRecord, refs: RefMap) => string) => {
-      if (!this.d.metadata.get(object) || objectPermission(principal, object).read === 'none') return;
-      const res = await this.d.records.query(principal, object, { filters: { match: 'all', rules: [mine, ...rules] }, sort: { field: sort, dir: 'asc' }, pageSize: JARVIS_ITEMS });
+      const def = this.d.metadata.get(object);
+      if (!def || objectPermission(principal, object).read === 'none') return;
+      const requiredFields = [mine.field, ...rules.map((rule) => rule.field)];
+      const fieldsVisible = requiredFields.every((name) => {
+        const field = def.fields.find((candidate) => candidate.apiName === name);
+        return field ? canSeeField(principal, object, field) : name === 'owner_id';
+      });
+      if (!fieldsVisible) return;
+      const sortVisible = def.fields.find((field) => field.apiName === sort);
+      const sortField = sort === 'created_at' || (sortVisible && canSeeField(principal, object, sortVisible)) ? sort : 'created_at';
+      const res = await this.d.records.query(principal, object, { filters: { match: 'all', rules: [mine, ...rules] }, sort: { field: sortField, dir: 'asc' }, pageSize: JARVIS_ITEMS });
       out.push(`${heading} (${res.total})`);
       if (!res.records.length) out.push('- none');
       for (const r of res.records) out.push(`- ${line(r, res.refs)}`);

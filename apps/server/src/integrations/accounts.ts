@@ -362,7 +362,7 @@ export class AccountService {
     const creds = await this.credentials<OAuthCredentials>(a);
     if (creds.expiresAt - 60_000 > Date.now()) return creds.accessToken;
     if (!creds.refreshToken) throw new ReconnectRequired();
-    const next = await refreshTokens(this.fetchImpl, this.cfg, a.provider, creds.refreshToken);
+    const next = await refreshTokens(this.fetchImpl, this.cfg, a.provider, creds.refreshToken, creds.scope);
     // Microsoft rotates refresh tokens; Google keeps the original one.
     const merged: OAuthCredentials = { ...next, refreshToken: next.refreshToken ?? creds.refreshToken, scope: next.scope || creds.scope };
     await this.saveCredentials(a.id, merged, { ...a.settings, scope: merged.scope });

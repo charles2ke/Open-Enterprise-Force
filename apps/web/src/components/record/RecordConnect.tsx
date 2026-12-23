@@ -2,9 +2,9 @@ import type { ConnectorRef, CreateDocumentResult, CrmRecord, ObjectDef, SendToKi
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Contact, ExternalLink, FilePlus, MessageCircle, MessageSquareShare, Phone, Video } from 'lucide-react';
 import { type FormEvent, useId, useState } from 'react';
-import { api, serverUrl } from '../../api.ts';
+import { api, errorMessage } from '../../api.ts';
 import { t } from '../../i18n/index.ts';
-import { connectorKindLabel, contactPoints, useAvailableConnectors } from '../../lib/integrations.ts';
+import { connectorKindLabel, contactPoints, saveBlob, useAvailableConnectors } from '../../lib/integrations.ts';
 import { useToast } from '../feedback.tsx';
 import { Button, ErrorBanner, FormField, MenuItem, Modal } from '../ui.tsx';
 
@@ -12,12 +12,13 @@ export type ConnectDialog = 'share' | 'docs' | 'kindle';
 
 const KINDLE_KEY = 'tf.kindleAddress';
 
-function storedKindleAddress(): string {
+function initialKindleAddress(): string {
   try {
-    return localStorage.getItem(KINDLE_KEY) ?? '';
+    localStorage.removeItem(KINDLE_KEY);
   } catch {
-    return '';
+    // Storage can be unavailable; the address is still not retained by this component.
   }
+  return '';
 }
 
 const recordPath = (def: ObjectDef, record: CrmRecord) => `/api/records/${encodeURIComponent(def.apiName)}/${encodeURIComponent(record.id)}`;
@@ -29,6 +30,7 @@ const dialable = (phone: string) => phone.replace(/[^\d+]/g, '');
 
 /** Menu items of a record's "more actions" menu for the other apps it works with. */
 export function ConnectMenuItems({ def, record, close, onOpen }: { def: ObjectDef; record: CrmRecord; close: () => void; onOpen: (d: ConnectDialog) => void }) {
+  const toast = useToast();
   const connectors = useAvailableConnectors();
   const list = connectors.data ?? [];
   const phone = contactPoints(def, record, 'phone').map((p) => ({ ...p, value: dialable(p.value) })).find((p) => p.value.length >= 3);
@@ -40,6 +42,13 @@ export function ConnectMenuItems({ def, record, close, onOpen }: { def: ObjectDe
   const go = (href: string) => () => {
     close();
     location.assign(href);
+  };
+  const downloadVCard = () => {
+    close();
+    void api
+      .download(`${recordPath(def, record)}/vcard`)
+      .then(({ blob, fileName }) => saveBlob(blob, fileName ?? `${record.name || record.id}.vcf`))
+      .catch((error: unknown) => toast.error(errorMessage(error)));
   };
   const facetime = phone?.value ?? email?.value;
   return (
@@ -58,7 +67,7 @@ export function ConnectMenuItems({ def, record, close, onOpen }: { def: ObjectDe
         {t('connectors.kindle.action')}
       </MenuItem>
       {(phone || email) && (
-        <MenuItem icon={Contact} onClick={go(`${serverUrl()}${recordPath(def, record)}/vcard`)}>
+        <MenuItem icon={Contact} onClick={downloadVCard}>
           {t('connectors.apple.vcard')}
         </MenuItem>
       )}
@@ -200,15 +209,10 @@ function DocsModal({ def, record, onClose }: { def: ObjectDef; record: CrmRecord
 function KindleModal({ def, record, onClose }: { def: ObjectDef; record: CrmRecord; onClose: () => void }) {
   const toast = useToast();
   const id = useId();
-  const [to, setTo] = useState(storedKindleAddress);
+  const [to, setTo] = useState(initialKindleAddress);
   const send = useMutation({
     mutationFn: (address: string) => api.post<{ ok: true }>(`${recordPath(def, record)}/kindle`, { to: address } satisfies SendToKindleRequest),
     onSuccess: (_r, address) => {
-      try {
-        localStorage.setItem(KINDLE_KEY, address);
-      } catch {
-        // Without storage, the address is asked again next time.
-      }
       toast.success(t('connectors.kindle.sent', { address }));
       onClose();
     },

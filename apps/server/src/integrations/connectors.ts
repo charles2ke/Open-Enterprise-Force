@@ -15,11 +15,11 @@ import type {
 import type { IntegrationsConfig } from '../config.ts';
 import { type Db, parseJson } from '../db/database.ts';
 import type { MetadataService } from '../platform/metadata.ts';
-import type { Principal } from '../platform/principal.ts';
+import { assertCanCreate, fieldAccessOf, type Principal } from '../platform/principal.ts';
 import type { RecordService } from '../platform/records.ts';
 import { AppError, badRequest, forbidden, newId, notFound, nowIso, RateLimiter, truncate } from '../util.ts';
 import type { SecretBox } from './crypto.ts';
-import { resolveHost } from './net.ts';
+import { fetchPublic, resolveHost } from './net.ts';
 import { errorMessage, providerFetch, providerJson, ProviderError } from './oauth.ts';
 
 export const CONNECTOR_KINDS: readonly ConnectorKind[] = ['slack', 'teams', 'tito_docs'];
@@ -113,7 +113,7 @@ export function slackPayload(m: ChatMessage): Record<string, unknown> {
   if (facts.length) {
     blocks.push({ type: 'section', fields: facts.map((f) => ({ type: 'mrkdwn', text: `*${slackEscape(truncate(f.name, 100))}*\n${slackEscape(truncate(f.value, 500))}` })) });
   }
-  return { text: truncate(m.text?.trim() ? `${m.title}: ${m.text.trim()}` : m.title, 3000), blocks, unfurl_links: false, unfurl_media: false };
+  return { text: slackEscape(truncate(m.text?.trim() ? `${m.title}: ${m.text.trim()}` : m.title, 3000)), blocks, unfurl_links: false, unfurl_media: false };
 }
 
 /** A Teams message with an Adaptive Card (accepted by incoming webhooks and by Workflows' "When a Teams webhook request is received"). */
@@ -280,7 +280,7 @@ export class ConnectorService {
         await resolveHost(url.hostname, this.d.cfg.allowPrivateNetwork);
         const username = settingsIn.username?.trim() ?? '';
         if (!username || username.length > 100) throw badRequest('Enter the TitoDocs user name that creates documents');
-        const password = given(secretsIn.password) ?? current.password;
+        const password = secretsIn.password === undefined || secretsIn.password === '' ? current.password : secretsIn.password;
         if (!password) throw badRequest('Enter the TitoDocs password');
         const linkAccess = LINK_ACCESS.includes(settingsIn.linkAccess as TitoDocsLinkAccess) ? settingsIn.linkAccess! : 'view';
         return { settings: { baseUrl: `${url.origin}${url.pathname.replace(/\/+$/, '')}`, username, linkAccess }, secrets: { password } };
@@ -453,13 +453,15 @@ export class ConnectorService {
     return `${c.settings.baseUrl}${path}`;
   }
 
+  private docsFetch: typeof fetch = (input, init) =>
+    this.d.fetchImpl === fetch ? fetchPublic(input, init ?? {}, this.d.cfg.allowPrivateNetwork) : this.d.fetchImpl(input, init);
+
   /** Signs in to TitoDocs (POST /api/auth/login) and returns the session cookie, reusing it while it is valid. */
   private async docsSession(c: Connector, secrets: ConnectorSecrets): Promise<string> {
     const cached = this.docSessions.get(c.id);
     if (cached && cached.until > Date.now()) return cached.cookie;
     if (!c.settings.baseUrl || !c.settings.username || !secrets.password) throw badRequest('The TitoDocs connector is incomplete');
-    await resolveHost(new URL(c.settings.baseUrl).hostname, this.d.cfg.allowPrivateNetwork);
-    const res = await providerFetch(this.d.fetchImpl, 'tito_docs', this.docsUrl(c, '/api/auth/login'), {
+    const res = await providerFetch(this.docsFetch, 'tito_docs', this.docsUrl(c, '/api/auth/login'), {
       method: 'POST',
       json: { username: c.settings.username, password: secrets.password },
       redirect: 'manual',
@@ -478,7 +480,7 @@ export class ConnectorService {
     for (let attempt = 0; ; attempt++) {
       const cookie = await this.docsSession(c, secrets);
       try {
-        return await providerJson<T>(this.d.fetchImpl, 'tito_docs', this.docsUrl(c, path), { method, json, headers: { cookie }, redirect: 'manual', timeoutMs: 15_000 });
+        return await providerJson<T>(this.docsFetch, 'tito_docs', this.docsUrl(c, path), { method, json, headers: { cookie }, redirect: 'manual', timeoutMs: 15_000 });
       } catch (err) {
         if (attempt === 0 && err instanceof ProviderError && err.upstream === 401) {
           this.docSessions.delete(c.id);
@@ -496,6 +498,13 @@ export class ConnectorService {
   async createDocument(principal: Principal, object: string, id: string, connectorId: string): Promise<CreateDocumentResult> {
     if (principal.type !== 'user' || !principal.userId) throw forbidden('Only users can create documents');
     const record = await this.d.records.get(principal, object, id);
+    assertCanCreate(principal, 'activity');
+    const activityDef = this.d.metadata.require('activity');
+    for (const name of ['subject', 'type', 'status', 'related_to', 'description']) {
+      const field = activityDef.fields.find((f) => f.apiName === name);
+      if (!field) throw badRequest(`Unknown field "${name}" on ${activityDef.label}`);
+      if (fieldAccessOf(principal, 'activity', field) !== 'edit') throw forbidden(`You cannot set ${field.label}`);
+    }
     const c = await this.find(connectorId);
     if (!c || c.kind !== 'tito_docs') throw notFound('TitoDocs connector not found');
     if (!c.enabled) throw badRequest(`The connector "${c.name}" is turned off`);

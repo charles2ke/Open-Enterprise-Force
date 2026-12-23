@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { expect, type Page, test } from '@playwright/test';
 import { startSmtpRelay } from './fakes.ts';
-import { signIn, snap } from './helpers.ts';
+import { email, PASSWORD, signIn, snap } from './helpers.ts';
 
 interface DocsCall {
   method: string;
@@ -134,6 +134,8 @@ test('connects TitoDocs and Teams, and uses them, Kindle, vCards, Jarvis and Ope
 
     // Anyone can use them from a record they can see.
     await signIn(page, 'maria');
+    await page.goto('/?org=default');
+    await expect(page.getByRole('button', { name: 'User menu' })).toBeVisible();
     const res = await page.request.post('/api/records/contact', {
       data: { fields: { first_name: 'Ada', last_name: `Kindle ${Date.now().toString(36)}`, email: `ada.${Date.now().toString(36)}@northwind-e2e.example`, phone: '+14155550123' } },
     });
@@ -146,12 +148,34 @@ test('connects TitoDocs and Teams, and uses them, Kindle, vCards, Jarvis and Ope
     }
     await snap(page, 'connectors-record-menu');
 
-    // A contact card for Apple Contacts.
-    const vcard = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download contact card (vCard)' }).click();
-    const card = await readFile(await (await vcard).path(), 'utf8');
-    expect(card).toContain('BEGIN:VCARD');
-    expect(card).toMatch(/^TEL;TYPE=[A-Z,]+:\+14155550123\r?$/m);
+    // A native app uses the device token, not the browser session cookie, to download a contact card.
+    const nativeLogin = await page.request.post('/api/auth/login', { data: { email: email('maria'), password: PASSWORD, issueToken: true } });
+    expect(nativeLogin.ok()).toBe(true);
+    const { token } = (await nativeLogin.json()) as { token: string };
+    try {
+      await page.evaluate((deviceToken) => {
+        Object.assign(window, { Capacitor: { isNativePlatform: () => true } });
+        localStorage.setItem('tf.server', location.origin);
+        localStorage.setItem('tf.tokens', JSON.stringify({ default: deviceToken }));
+      }, token);
+      const vcardRequest = page.waitForRequest((request) => request.url().includes(`/api/records/contact/${record.id}/vcard`));
+      const vcard = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Download contact card (vCard)' }).click();
+      const request = await vcardRequest;
+      expect(request.headers()['x-tito-org']).toBe('default');
+      expect(request.headers().authorization).toBe('Bearer ' + token);
+      const vcardDownload = await vcard;
+      expect(vcardDownload.suggestedFilename()).toBe(`${record.name}.vcf`);
+      const card = await readFile(await vcardDownload.path(), 'utf8');
+      expect(card).toContain('BEGIN:VCARD');
+      expect(card).toMatch(/^TEL;TYPE=[A-Z,]+:\+14155550123\r?$/m);
+    } finally {
+      await page.evaluate(() => {
+        delete (window as Window & { Capacitor?: unknown }).Capacitor;
+        localStorage.removeItem('tf.server');
+        localStorage.removeItem('tf.tokens');
+      });
+    }
 
     // A TitoDocs document, shared by link and logged on the timeline.
     await page.getByRole('button', { name: 'More actions' }).click();
@@ -167,15 +191,24 @@ test('connects TitoDocs and Teams, and uses them, Kindle, vCards, Jarvis and Ope
     await expect(page.getByRole('link', { name: `Document: ${record.name} (Contact)` })).toBeVisible();
 
     // Send to Kindle, through the organization's mail relay.
+    await page.evaluate(() => localStorage.setItem('tf.kindleAddress', 'stale@kindle.com'));
     await page.getByRole('button', { name: 'More actions' }).click();
     await page.getByRole('button', { name: 'Send to Kindle' }).click();
-    await page.getByRole('textbox', { name: 'Your Send to Kindle address' }).fill('ada_e2e@kindle.com');
+    const kindleAddress = page.getByRole('textbox', { name: 'Your Send to Kindle address' });
+    await expect(kindleAddress).toHaveValue('');
+    expect(await page.evaluate(() => localStorage.getItem('tf.kindleAddress'))).toBeNull();
+    await kindleAddress.fill('ada_e2e@kindle.com');
     await snap(page, 'connectors-kindle');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.getByText('Sent to ada_e2e@kindle.com.')).toBeVisible();
     await expect.poll(() => relay.messages.length).toBe(1);
+    expect(await page.evaluate(() => localStorage.getItem('tf.kindleAddress'))).toBeNull();
     expect(relay.messages[0]!.to).toEqual(['ada_e2e@kindle.com']);
     expect(relay.messages[0]!.data).toMatch(/Content-Type: text\/html/i);
+    await page.getByRole('button', { name: 'More actions' }).click();
+    await page.getByRole('button', { name: 'Send to Kindle' }).click();
+    await expect(page.getByRole('textbox', { name: 'Your Send to Kindle address' })).toHaveValue('');
+    await page.getByRole('button', { name: 'Cancel' }).click();
 
     // A private Jarvis link to a briefing of maria's work.
     await page.goto('/settings');

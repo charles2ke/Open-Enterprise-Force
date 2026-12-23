@@ -110,10 +110,12 @@ export function authorizationUrl(cfg: IntegrationsConfig, provider: OAuthProvide
   return url.toString();
 }
 
-async function tokenRequest(fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, body: Record<string, string>): Promise<OAuthCredentials> {
+async function tokenRequest(fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, body: Record<string, string>, scopeOverride?: string): Promise<OAuthCredentials> {
   const e = endpoints(cfg, provider);
   const form = new URLSearchParams({ client_id: e.client.clientId, client_secret: e.client.clientSecret, ...body });
-  if (provider === 'microsoft') form.set('scope', e.scopes.join(' '));
+  if (provider === 'microsoft') {
+    form.set('scope', scopeOverride ?? e.scopes.join(' '));
+  }
   let res: Response;
   try {
     res = await fetchImpl(e.token, {
@@ -143,8 +145,8 @@ async function tokenRequest(fetchImpl: typeof fetch, cfg: IntegrationsConfig, pr
 export const exchangeCode = (fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, code: string, verifier: string) =>
   tokenRequest(fetchImpl, cfg, provider, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(cfg, provider), code_verifier: verifier });
 
-export const refreshTokens = (fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, refreshToken: string) =>
-  tokenRequest(fetchImpl, cfg, provider, { grant_type: 'refresh_token', refresh_token: refreshToken });
+export const refreshTokens = (fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, refreshToken: string, storedScope: string) =>
+  tokenRequest(fetchImpl, cfg, provider, { grant_type: 'refresh_token', refresh_token: refreshToken }, storedScope);
 
 /** What a token can do, from the scopes the user actually granted (Google lets users untick individual scopes). */
 export function capabilitiesFromScope(provider: OAuthProvider, scope: string): Capabilities {

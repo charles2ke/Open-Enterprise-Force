@@ -34,6 +34,7 @@ let priya: ApiClient;
 let noah: ApiClient;
 let ann: string;
 let docsLogins = 0;
+let docsPassword = 'docs-pass';
 
 beforeAll(async () => {
   http.on('POST', SLACK_HOOK, () => new Response('ok'));
@@ -42,7 +43,7 @@ beforeAll(async () => {
   http.on('POST', TEAMS_HOOK, () => new Response(null, { status: 202 }));
   http.on('POST', DOCS_LOGIN, (req) => {
     const { username, password } = JSON.parse(req.body);
-    if (username !== 'crm' || password !== 'docs-pass') return Response.json({ error: 'invalid credentials' }, { status: 401 });
+    if (username !== 'crm' || password !== docsPassword) return Response.json({ error: 'invalid credentials' }, { status: 401 });
     docsLogins++;
     return Response.json({ user: { username } }, { headers: { 'set-cookie': `titodocs_session=sess-${docsLogins}; Path=/; HttpOnly; Max-Age=2592000` } });
   });
@@ -181,6 +182,51 @@ describe('connectors', () => {
     const again = await james('POST', `/api/records/contact/${ann}/documents`, { connectorId: docs });
     expect(again.statusCode).toBe(201);
     expect(http.find('POST', DOCS_LOGIN).length).toBeGreaterThan(1);
+  });
+
+  it('preserves TitoDocs passwords verbatim, keeping the saved value only for omitted or empty input', async () => {
+    const password = ' docs-pass ';
+    const created = await admin('POST', '/api/connectors', {
+      kind: 'tito_docs', name: 'Whitespace password', settings: { baseUrl: DOCS, username: 'crm' }, secrets: { password },
+    });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id;
+    const check = async () => {
+      expect((await admin('POST', `/api/connectors/${id}/test`)).json().ok).toBe(true);
+      expect(JSON.parse(http.find('POST', DOCS_LOGIN).at(-1)!.body).password).toBe(password);
+    };
+    try {
+      docsPassword = password;
+      await check();
+      expect((await admin('PATCH', `/api/connectors/${id}`, { settings: { username: 'crm' } })).statusCode).toBe(200);
+      await check();
+      expect((await admin('PATCH', `/api/connectors/${id}`, { secrets: { password: '' } })).statusCode).toBe(200);
+      await check();
+      expect((await admin('PATCH', `/api/connectors/${id}`, { secrets: { password: '  ' } })).statusCode).toBe(200);
+      docsPassword = '  ';
+      expect((await admin('POST', `/api/connectors/${id}/test`)).json().ok).toBe(true);
+      expect(JSON.parse(http.find('POST', DOCS_LOGIN).at(-1)!.body).password).toBe('  ');
+    } finally {
+      docsPassword = 'docs-pass';
+      await admin('DELETE', `/api/connectors/${id}`);
+    }
+  });
+
+  it('checks activity creation and every written field before making TitoDocs requests', async () => {
+    const caller = await principal(s, 'james');
+    const permissions = caller.permissions!;
+    const before = http.requests.length;
+    const noCreate = {
+      ...caller, permissions: { ...permissions, objects: { ...permissions.objects, activity: { read: 'all' as const, create: false, edit: 'none' as const, delete: 'none' as const } } },
+    };
+    await expect(s.integrations.connectors.createDocument(noCreate, 'contact', ann, docs)).rejects.toMatchObject({ status: 403 });
+    for (const field of ['subject', 'type', 'status', 'related_to', 'description']) {
+      for (const access of ['read', 'none'] as const) {
+        const restricted = { ...caller, permissions: { ...permissions, fields: { ...permissions.fields, activity: { [field]: access } } } };
+        await expect(s.integrations.connectors.createDocument(restricted, 'contact', ann, docs)).rejects.toMatchObject({ status: 403 });
+      }
+    }
+    expect(http.requests).toHaveLength(before);
   });
 
   it('posts messages from automations', async () => {
@@ -333,6 +379,9 @@ describe('payloads and configuration', () => {
     const p = slackPayload({ title: 'A & B', text: '<b>', url: 'https://x', facts: Array.from({ length: 12 }, (_, i) => ({ name: `F${i}`, value: 'v' })) });
     expect(JSON.stringify(p)).toContain('A &amp; B');
     expect(JSON.stringify(p)).toContain('&lt;b&gt;');
+    expect(p.text).toBe('A &amp; B: &lt;b&gt;');
+    expect(slackPayload({ title: '<!channel>', text: '<@U123> & <https://evil.example|link>' }).text).toBe('&lt;!channel&gt;: &lt;@U123&gt; &amp; &lt;https://evil.example|link&gt;');
+    expect(slackPayload({ title: '<!here>' }).text).toBe('&lt;!here&gt;');
     expect((p.blocks as { fields?: unknown[] }[])[2]!.fields).toHaveLength(8);
     const t = teamsPayload({ title: 'Hello' });
     expect(JSON.stringify(t)).not.toContain('actions');
