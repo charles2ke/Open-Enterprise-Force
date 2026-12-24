@@ -95,7 +95,7 @@ export class AutomationService {
     }
     validateFilter(this.metadata, input.object, input.conditions);
     if (!input.actions?.length) throw badRequest('Add at least one action');
-    this.executor.validate(input.object, input.actions, await this.agentIds());
+    this.executor.validate(input.object, input.actions, await this.agentIds(), await this.executor.connectorIds());
     return {
       name: input.name.trim(),
       description: input.description ?? '',

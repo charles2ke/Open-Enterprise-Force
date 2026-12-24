@@ -14,6 +14,7 @@ import { emailToolRoutes } from './routes/email-tools.ts';
 import { graphqlRoutes } from './routes/graphql.ts';
 import { inboxRoutes } from './routes/inboxes.ts';
 import { sessionCookieName } from './routes/http.ts';
+import { connectorRoutes } from './routes/connectors.ts';
 import { integrationRoutes } from './routes/integrations.ts';
 import { layoutRoutes } from './routes/layouts.ts';
 import { operatorRoutes } from './routes/operator.ts';
@@ -353,6 +354,7 @@ export async function buildApp(target: Platform | Services, opts: AppOptions = {
   graphqlRoutes(app, s);
   publicRoutes(app, s);
   integrationRoutes(app, s, platform);
+  connectorRoutes(app, s);
   emailToolRoutes(app, s);
   inboxRoutes(app, s);
   return app;

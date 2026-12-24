@@ -78,7 +78,8 @@ export class ApprovalService {
       if (first !== 'owner_id' && !def.fields.some((f) => f.apiName === first)) throw badRequest(`Unknown field ${first}`);
       if (a.fallbackUserId && !(await this.users.getUser(a.fallbackUserId))) throw badRequest('Unknown fallback approver');
     }
-    for (const list of [input.onSubmit ?? [], input.onApprove ?? [], input.onReject ?? []]) this.executor.validate(input.object, list, new Set());
+    const connectorIds = await this.executor.connectorIds();
+    for (const list of [input.onSubmit ?? [], input.onApprove ?? [], input.onReject ?? []]) this.executor.validate(input.object, list, new Set(), connectorIds);
     return {
       name: input.name.trim(),
       description: input.description ?? '',

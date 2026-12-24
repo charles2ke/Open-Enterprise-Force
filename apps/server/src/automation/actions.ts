@@ -21,6 +21,8 @@ export interface ActionContext {
 
 /** `depth` is the automation recursion depth of the actor, carried into the agent's own writes. */
 export type AgentLauncher = (args: { agentId: string; prompt: string; record: CrmRecord; source: string; depth: number }) => void;
+/** Posts a message about a record to a Slack or Teams connector. */
+export type MessagePoster = (args: { connectorId: string; record: CrmRecord; text: string; deleted: boolean }) => Promise<void>;
 export type ApprovalSubmitter = (actor: Principal, record: CrmRecord, processId: string | undefined, comment: string | undefined) => Promise<unknown>;
 
 const WEBHOOK_TIMEOUT_MS = 10_000;
@@ -34,6 +36,9 @@ export class ActionExecutor {
   private jobs: JobQueue;
   launchAgent: AgentLauncher | null = null;
   submitApproval: ApprovalSubmitter | null = null;
+  postMessage: MessagePoster | null = null;
+  /** Connectors that can post messages, for validation. */
+  connectorIds: () => Promise<Set<string>> = async () => new Set();
   fetchImpl: typeof fetch = (...args) => fetch(...args);
 
   constructor(records: RecordService, metadata: MetadataService, users: UserService, notifications: NotificationService, jobs: JobQueue) {
@@ -183,13 +188,21 @@ export class ActionExecutor {
         const req = await this.submitApproval(ctx.actor, record, action.processId, comment);
         return { submitted: true, request: (req as { id?: string } | null)?.id ?? null };
       }
+      case 'post_message': {
+        if (!this.postMessage) return { skipped: 'connectors unavailable' };
+        const text = stringify(renderTemplate(action.text, tctx));
+        const post = this.postMessage;
+        const args = { connectorId: action.connectorId, record, text, deleted: !!ctx.deleted };
+        this.jobs.enqueue(`message ${action.connectorId}`, () => post(args));
+        return { queued: true, connectorId: action.connectorId };
+      }
       default:
         throw badRequest(`Unknown action ${(action as { type: string }).type}`);
     }
   }
 
   /** Static validation of actions for the given source object. */
-  validate(object: string, actions: AutomationAction[], agentIds: Set<string>): void {
+  validate(object: string, actions: AutomationAction[], agentIds: Set<string>, connectorIds: Set<string> = new Set()): void {
     if (!Array.isArray(actions)) throw badRequest('Actions must be a list');
     if (actions.length > 20) throw badRequest('At most 20 actions are allowed');
     const def = this.metadata.require(object);
@@ -253,6 +266,12 @@ export class ActionExecutor {
         }
         case 'submit_approval':
           checkTemplates([a.comment]);
+          break;
+        case 'post_message':
+          if (!connectorIds.has(a.connectorId)) throw badRequest('Choose a Slack or Microsoft Teams connector');
+          if (!a.text?.trim()) throw badRequest('Messages need text');
+          if (a.text.length > 2000) throw badRequest('Messages can be at most 2000 characters');
+          checkTemplates([a.text]);
           break;
         default:
           throw badRequest(`Unknown action type ${(a as { type: string }).type}`);

@@ -98,6 +98,101 @@ export interface FetchTextOptions {
 }
 
 /**
+ * Fetch-compatible transport for configured API endpoints. It never follows redirects and checks DNS at
+ * connection time; using the original URL keeps the HTTP Host and TLS certificate name intact.
+ */
+export async function fetchPublic(input: string | URL | Request, init: RequestInit, allowPrivate: boolean): Promise<Response> {
+  const request = new Request(input, init);
+  const url = new URL(request.url);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new TypeError('Only HTTP and HTTPS URLs are supported');
+  const host = stripBrackets(url.hostname);
+  if (isIP(host) && !allowPrivate && isPrivateAddress(host)) throw new Error(`${host} is on a private network`);
+
+  const maxBytes = 5 * 1024 * 1024;
+  const timeoutMs = 15_000;
+  const mod = url.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const finish = (error?: unknown, response?: Response) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      request.signal.removeEventListener('abort', abort);
+      if (reader) void reader.cancel().catch(() => {});
+      if (error !== undefined) reject(error);
+      else resolve(response!);
+    };
+    const req = mod.request(url, {
+      method: request.method,
+      headers: Object.fromEntries(request.headers),
+      agent: false,
+      lookup: guardedLookup(allowPrivate),
+    }, (res) => {
+      const status = res.statusCode ?? 0;
+      if (status >= 300 && status < 400) {
+        res.destroy();
+        return finish(new Error('Redirects are not allowed'));
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > maxBytes) req.destroy(new Error('Response is too large'));
+        else chunks.push(chunk);
+      });
+      res.on('end', () => {
+        try {
+          const headers = new Headers();
+          for (let i = 0; i < res.rawHeaders.length; i += 2) headers.append(res.rawHeaders[i]!, res.rawHeaders[i + 1]!);
+          const body = request.method === 'HEAD' || status === 204 || status === 205 ? null : Buffer.concat(chunks);
+          finish(undefined, new Response(body, { status, statusText: res.statusMessage, headers }));
+        } catch (error) {
+          finish(error);
+        }
+      });
+      res.on('error', finish);
+      res.on('close', () => {
+        if (!res.complete) finish(new Error('Response terminated prematurely'));
+      });
+    });
+    const abort = () => req.destroy(request.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    const timer = setTimeout(() => req.destroy(new Error('Request timed out')), timeoutMs);
+    req.on('error', finish);
+    if (request.signal.aborted) abort();
+    else request.signal.addEventListener('abort', abort, { once: true });
+
+    if (!request.body) {
+      req.end();
+    } else {
+      reader = request.body.getReader();
+      void (async () => {
+        try {
+          let size = 0;
+          while (!settled) {
+            const chunk = await reader!.read();
+            if (chunk.done) break;
+            size += chunk.value.byteLength;
+            if (size > maxBytes) throw new Error('Request body is too large');
+            if (!req.write(chunk.value)) {
+              await new Promise<void>((done, fail) => {
+                const onDrain = () => { req.off('error', onError); done(); };
+                const onError = (error: Error) => { req.off('drain', onDrain); fail(error); };
+                req.once('drain', onDrain);
+                req.once('error', onError);
+              });
+            }
+          }
+          if (!settled) req.end();
+        } catch (error) {
+          req.destroy(error instanceof Error ? error : new Error(String(error)));
+        }
+      })();
+    }
+  });
+}
+
+/**
  * GETs a user-supplied URL as text, checking every address it connects to (including redirect targets) against
  * private networks. Bounded in size, time and redirects.
  */

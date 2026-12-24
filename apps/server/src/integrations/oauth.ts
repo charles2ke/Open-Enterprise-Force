@@ -18,13 +18,23 @@ export interface Capabilities {
   syncEmail: boolean;
   calendar: boolean;
   exportEvents: boolean;
+  /** Saving files to Google Drive or OneDrive. */
+  files: boolean;
 }
 
 const GOOGLE_API = 'https://www.googleapis.com/auth/';
-const GOOGLE_SCOPES = ['openid', 'email', 'profile', `${GOOGLE_API}gmail.send`, `${GOOGLE_API}gmail.readonly`, `${GOOGLE_API}calendar.events`];
-const MICROSOFT_SCOPES = ['offline_access', 'openid', 'email', 'profile', 'User.Read', 'Mail.Read', 'Mail.Send', 'Calendars.ReadWrite'];
+const GOOGLE_SCOPES = ['openid', 'email', 'profile', `${GOOGLE_API}gmail.send`, `${GOOGLE_API}gmail.readonly`, `${GOOGLE_API}calendar.events`, `${GOOGLE_API}drive.file`];
+const MICROSOFT_SCOPES = ['offline_access', 'openid', 'email', 'profile', 'User.Read', 'Mail.Read', 'Mail.Send', 'Calendars.ReadWrite', 'Files.ReadWrite'];
 
-const PROVIDER_LABELS: Record<string, string> = { google: 'Google', microsoft: 'Microsoft', twilio: 'Twilio', telnyx: 'Telnyx' };
+const PROVIDER_LABELS: Record<string, string> = {
+  google: 'Google',
+  microsoft: 'Microsoft',
+  twilio: 'Twilio',
+  telnyx: 'Telnyx',
+  slack: 'Slack',
+  teams: 'Microsoft Teams',
+  tito_docs: 'TitoDocs',
+};
 export const providerLabel = (provider: string): string => PROVIDER_LABELS[provider] ?? provider;
 
 /** The provider no longer accepts the stored grant: the user has to connect the account again. */
@@ -100,10 +110,12 @@ export function authorizationUrl(cfg: IntegrationsConfig, provider: OAuthProvide
   return url.toString();
 }
 
-async function tokenRequest(fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, body: Record<string, string>): Promise<OAuthCredentials> {
+async function tokenRequest(fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, body: Record<string, string>, scopeOverride?: string): Promise<OAuthCredentials> {
   const e = endpoints(cfg, provider);
   const form = new URLSearchParams({ client_id: e.client.clientId, client_secret: e.client.clientSecret, ...body });
-  if (provider === 'microsoft') form.set('scope', e.scopes.join(' '));
+  if (provider === 'microsoft') {
+    form.set('scope', scopeOverride ?? e.scopes.join(' '));
+  }
   let res: Response;
   try {
     res = await fetchImpl(e.token, {
@@ -133,8 +145,8 @@ async function tokenRequest(fetchImpl: typeof fetch, cfg: IntegrationsConfig, pr
 export const exchangeCode = (fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, code: string, verifier: string) =>
   tokenRequest(fetchImpl, cfg, provider, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(cfg, provider), code_verifier: verifier });
 
-export const refreshTokens = (fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, refreshToken: string) =>
-  tokenRequest(fetchImpl, cfg, provider, { grant_type: 'refresh_token', refresh_token: refreshToken });
+export const refreshTokens = (fetchImpl: typeof fetch, cfg: IntegrationsConfig, provider: OAuthProvider, refreshToken: string, storedScope: string) =>
+  tokenRequest(fetchImpl, cfg, provider, { grant_type: 'refresh_token', refresh_token: refreshToken }, storedScope);
 
 /** What a token can do, from the scopes the user actually granted (Google lets users untick individual scopes). */
 export function capabilitiesFromScope(provider: OAuthProvider, scope: string): Capabilities {
@@ -152,6 +164,7 @@ export function capabilitiesFromScope(provider: OAuthProvider, scope: string): C
       syncEmail: fullMail || has('gmail.readonly', 'gmail.modify'),
       calendar: has('calendar.events', 'calendar', 'calendar.readonly', 'calendar.events.readonly'),
       exportEvents: has('calendar.events', 'calendar'),
+      files: has('drive.file', 'drive'),
     };
   }
   return {
@@ -159,6 +172,7 @@ export function capabilitiesFromScope(provider: OAuthProvider, scope: string): C
     syncEmail: granted.has('mail.read') || granted.has('mail.readwrite'),
     calendar: granted.has('calendars.read') || granted.has('calendars.readwrite'),
     exportEvents: granted.has('calendars.readwrite'),
+    files: granted.has('files.readwrite') || granted.has('files.readwrite.all'),
   };
 }
 
@@ -170,6 +184,8 @@ export interface ApiRequest {
   body?: RequestInit['body'];
   headers?: Record<string, string>;
   timeoutMs?: number;
+  /** "manual" for addresses configured by people: redirects are then errors instead of being followed. */
+  redirect?: 'follow' | 'manual' | 'error';
 }
 
 /** Calls a provider API; non-2xx responses become ProviderErrors carrying the provider's message. */
@@ -183,7 +199,7 @@ export async function providerFetch(fetchImpl: typeof fetch, provider: string, u
   }
   let res: Response;
   try {
-    res = await fetchImpl(url, { method: req.method ?? 'GET', headers, body, signal: AbortSignal.timeout(req.timeoutMs ?? 30_000) });
+    res = await fetchImpl(url, { method: req.method ?? 'GET', headers, body, signal: AbortSignal.timeout(req.timeoutMs ?? 30_000), ...(req.redirect ? { redirect: req.redirect } : {}) });
   } catch (err) {
     throw new ProviderError(`Could not reach ${providerLabel(provider)}: ${errorMessage(err)}`);
   }

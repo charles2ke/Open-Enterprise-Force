@@ -234,7 +234,7 @@ const fieldBase = {
 export const createField = z.object({ ...fieldBase, apiName: apiName.optional(), type: z.enum(FIELD_TYPES) });
 export const updateField = z.object(fieldBase).partial();
 
-const action = z.looseObject({ type: z.enum(['update_record', 'update_related', 'create_record', 'notify', 'run_agent', 'webhook', 'submit_approval']) });
+const action = z.looseObject({ type: z.enum(['update_record', 'update_related', 'create_record', 'notify', 'run_agent', 'webhook', 'submit_approval', 'post_message']) });
 export const automation = z.object({
   name: z.string().min(1).max(120),
   description: z.string().max(1000).default(''),
@@ -466,3 +466,29 @@ export const pageLayout = z.object({
 export const saveTranslations = z.object({
   entries: z.array(z.object({ key: z.string().min(1).max(300), value: z.string().max(1000).nullable() })).min(1).max(5000),
 });
+
+// ---------- connectors and app integrations ----------
+
+const connectorFields = {
+  name: z.string().max(100),
+  enabled: z.boolean().optional(),
+  settings: z
+    .object({
+      mode: z.enum(['bot', 'webhook']).optional(),
+      channel: z.string().max(100).optional(),
+      baseUrl: z.string().max(500).optional(),
+      username: z.string().max(100).optional(),
+      linkAccess: z.enum(['none', 'view', 'comment', 'edit']).optional(),
+    })
+    .optional(),
+  /** Write-only; empty values keep the stored ones on updates. */
+  secrets: z
+    .object({ webhookUrl: z.string().max(2000).optional(), botToken: z.string().max(300).optional(), password: z.string().max(1000).optional() })
+    .optional(),
+};
+export const createConnector = z.object({ kind: z.enum(['slack', 'teams', 'tito_docs']), ...connectorFields });
+export const updateConnector = z.object({ ...connectorFields, name: connectorFields.name.optional() });
+export const shareRecord = z.object({ connectorId: id, note: z.string().max(1000).nullish() });
+export const createDocument = z.object({ connectorId: id });
+export const sendToKindle = z.object({ to: emailAddress });
+export const saveToCloud = z.object({ accountId: id });

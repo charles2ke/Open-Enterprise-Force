@@ -49,6 +49,8 @@ export const TABLES = [
   'inbox_conversations',
   'inbox_messages',
   'joined_tables',
+  'connectors',
+  'jarvis_feeds',
   'schema_migrations',
 ] as const;
 
@@ -602,6 +604,30 @@ const MIGRATIONS: Migration[] = [
         created_by TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      )`,
+    ],
+  },
+  {
+    // Connectors to other apps (Slack, Microsoft Teams, TitoDocs) and each user's Jarvis knowledge link.
+    version: 8,
+    statements: () => [
+      `CREATE TABLE connectors (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        settings TEXT NOT NULL,
+        secret TEXT,
+        last_used_at TEXT,
+        last_error TEXT,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE jarvis_feeds (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
       )`,
     ],
   },

@@ -7,7 +7,7 @@ import { ApiError, api } from '../api.ts';
 import { EmailTemplateList } from '../components/EmailTemplates.tsx';
 import { useToast } from '../components/feedback.tsx';
 import { AuthenticatorSetup, CodeField, RecoveryCodes } from '../components/mfa.tsx';
-import { CalendarFeedCard, ConnectedAccountsCard, OAuthReturnNotice, PhoneCard } from '../components/settings/IntegrationSettings.tsx';
+import { CalendarFeedCard, ConnectedAccountsCard, JarvisFeedCard, OAuthReturnNotice, PhoneCard } from '../components/settings/IntegrationSettings.tsx';
 import { Avatar, Badge, Button, Card, cx, ErrorBanner, FormField, KeyValue, Loading, Modal, ObjectTile } from '../components/ui.tsx';
 import { browserLocale, forgetStoredLocale, isLocale, type Locale, LOCALES, type MessageKey, setLocale, t, tx } from '../i18n/index.ts';
 import { setSolid } from '../lib/appearance.ts';
@@ -606,6 +606,7 @@ export default function Settings() {
       <div className="grid grid-cols-1 gap-5 @3xl:grid-cols-2">
         <PhoneCard />
         <CalendarFeedCard />
+        <JarvisFeedCard />
       </div>
       <div className="grid grid-cols-1 gap-5 @3xl:grid-cols-2">
         <div className="space-y-5">

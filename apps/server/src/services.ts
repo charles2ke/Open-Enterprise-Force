@@ -164,6 +164,11 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
     { db, cfg: config.integrations, metadata, records, users, notifications, jobs, events, tenantId: opts.tenantId ?? DEFAULT_TENANT_ID },
     { fetchImpl: opts.fetchImpl, mailTransport: opts.mailTransport, imapFactory: opts.imapFactory, warn: (message) => console.warn(message) },
   );
+  executor.connectorIds = () => integrations.connectors.messageConnectorIds();
+  executor.postMessage = ({ connectorId, record, text, deleted }) => {
+    const message = integrations.connectors.recordMessage(record, text);
+    return integrations.connectors.post(connectorId, deleted ? { ...message, url: null } : message);
+  };
 
   return {
     config,

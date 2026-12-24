@@ -494,12 +494,37 @@ name or an existing role uses the ID `finance` or `operations`. Free the conflic
 - **Files** can be uploaded to any record and attached to emails. They are kept in the database, or in Amazon S3 or
   other S3-compatible object storage (see [File storage](#file-storage)).
 
+### Connected apps
+
+- **Slack and Microsoft Teams**: administrators add connectors in Setup › _Connectors_, either a Slack app's bot token
+  and channel, a Slack incoming webhook, or a Teams Workflows (or incoming) webhook. Then:
+  - anyone can share a record they can see to a channel from the record's menu, with a note. The message has the
+    record's name, its highlighted fields and a link that only works for people who can see the record;
+  - automations and approval steps can post a message, with templates such as `{{record.name}}`.
+- **TitoDocs** ([charles2ke/TITO-Docs](https://github.com/charles2ke/TITO-Docs)): from a record's menu, create an
+  empty TitoDocs document named after the record. It is shared by link (view, comment or edit, as the connector
+  says) and the link is logged on the record as a note.
+- **Open Mail** ([charles2ke/Open-Mail](https://github.com/charles2ke/Open-Mail)) mailboxes connect over IMAP and
+  SMTP like any other; the IMAP form has a button that fills in its TLS ports.
+- **Open-Workflows** ([charles2ke/Open-Workflows](https://github.com/charles2ke/Open-Workflows)): Setup ›
+  _Automations_ downloads an automation as an Open-Workflows workflow (trigger, conditions and one step per action).
+  Webhook addresses are left out.
+- **SI** ([charles2ke/SI](https://github.com/charles2ke/SI)) can run titoForce's AI agents (see
+  [AI providers](#ai-providers)).
+- **Jarvis** ([charles2ke/Jarvis](https://github.com/charles2ke/Jarvis)): each person can create a private link to
+  a plain-text briefing of their open tasks, deals and cases, and add it to Jarvis as a URL knowledge source.
+- **Google Workspace and Microsoft 365**: besides mail and calendars, files on a record can be saved to the person's
+  Google Drive or OneDrive (into a _titoForce_ folder).
+- **Apple**: contact cards (vCard) for Apple Contacts, Messages and FaceTime links on records with a phone number or
+  email address, and the private calendar link for Apple Calendar.
+- **Kindle**: send a record to a Kindle as a document, through the person's mailbox or the organization's relay.
+
 ### Automation and approvals
 
 - **Record-triggered automations** run when a record is created, updated, saved or deleted.
   - An automation can watch specific fields and have entry conditions.
   - Actions: update the record, update a related record, create a record, notify users, run an AI agent, call a
-    webhook, or submit for approval.
+    webhook, post to Slack or Microsoft Teams, or submit for approval.
   - Templates such as `{{record.name}}`. Run history for every execution.
 - **Approval processes**:
   - Entry criteria.
@@ -730,6 +755,11 @@ key is set. Agents rely on tool calling, so choose a model that supports it.
   `OPENAI_BASE_URL=http://localhost:11434/v1` and a `TITO_AI_MODEL` the server provides. Without
   `TITO_AI_PROVIDER`, agents stay offline.
 
+- **SI** ([charles2ke/SI](https://github.com/charles2ke/SI)), which serves an OpenAI-compatible API: set
+  `TITO_AI_PROVIDER=si`, `TITO_SI_URL` to the server's address (such as `https://si.example.com`; `/v1` is added),
+  `TITO_AI_MODEL` to one of the model IDs its `GET /v1/models` lists, and `TITO_SI_API_KEY` if the server needs a key.
+  SI has no default model that titoForce could assume, so the model is required. Agents need a model SI serves with
+  tool calling; this has not been tested against a running SI server.
 - **AWS AI Factories and other Amazon Bedrock models**: see below.
 
 Setup → _Agents_ and Settings show the host that model calls go to, next to the provider and model, so an
@@ -835,12 +865,13 @@ and calendars, and add their phone number, in **My settings**.
   outside production, credentials are encrypted with a generated key that is stored in the database.
 - **Google**: in Google Cloud, enable the Gmail API and the Google Calendar API. Create an OAuth client of type
   "Web application" with the redirect URI `<TITO_PUBLIC_URL>/api/integrations/oauth/google/callback`. titoForce asks
-  for the `gmail.send`, `gmail.readonly` and `calendar.events` scopes. Google treats `gmail.readonly` as a restricted
+  for the `gmail.send`, `gmail.readonly`, `calendar.events` and `drive.file` scopes (also enable the Google Drive API;
+  `drive.file` only reaches files titoForce creates). Google treats `gmail.readonly` as a restricted
   scope: unless the OAuth app is internal to your Google Workspace organization, Google has to verify it before it
   can be used widely.
 - **Microsoft 365**: register an app in Microsoft Entra ID with a client secret and the Web redirect URI
   `<TITO_PUBLIC_URL>/api/integrations/oauth/microsoft/callback`. Add the delegated permissions `User.Read`,
-  `Mail.Read`, `Mail.Send`, `Calendars.ReadWrite` and `offline_access`. The default tenant, `common`, needs an app
+  `Mail.Read`, `Mail.Send`, `Calendars.ReadWrite`, `Files.ReadWrite` and `offline_access`. The default tenant, `common`, needs an app
   that accepts accounts in any organizational directory. For an app limited to your organization, set
   `TITO_MICROSOFT_TENANT` to your tenant ID. Emails sent through Microsoft 365 can be at most about 3 MB, including
   attachments.
@@ -881,6 +912,37 @@ and calendars, and add their phone number, in **My settings**.
   texts an hour, of up to 1,600 characters.
 - **Calendar links** list a person's meetings, calls and tasks from 90 days back to a year ahead. Calendar apps
   refresh subscriptions on their own schedule, often only every few hours.
+
+### Connectors and other apps
+
+Connectors need `TITO_SECRET_KEY` like connected accounts: their webhook addresses, tokens and passwords are encrypted
+and never shown again. Setup › _Connectors_ tests each one, and shows when it was last used and its last error.
+
+- **Slack**: either create a Slack app with the `chat:write` bot scope, install it, invite it to the channel and enter
+  its Bot User OAuth Token (`xoxb-…`) and the channel; or enter an incoming webhook URL
+  (`https://hooks.slack.com/services/…`), which always posts to the channel chosen when it was created.
+- **Microsoft Teams**: in the channel, add the Workflows template _Post to a channel when a webhook request is
+  received_ and enter its URL. Legacy Office 365 incoming webhooks (`*.webhook.office.com`) also work while Microsoft
+  still runs them. Messages are Adaptive Cards.
+- **TitoDocs**: enter the server's address and the username and password of the account that creates documents.
+  titoForce signs in with `POST /api/auth/login`, creates documents with `POST /api/files` and sets their link access
+  with `PUT /api/files/:id/sharing`. The address must be `https` (or on a private network only with
+  `TITO_ALLOW_PRIVATE_NETWORK`).
+- **Open Mail (TitoMail)**: titoForce only sends passwords over TLS, so the TitoMail server needs its IMAPS (993) and
+  submissions (465) listeners turned on with a certificate. Its default plain ports (1143 and 1587) only work with
+  `TITO_ALLOW_PRIVATE_NETWORK`, for local testing.
+- **Open-Workflows** has no import API: open Open-Workflows, and add the downloaded workflow to its saved workflows
+  (it keeps them in the browser's local storage, under `open-workflows-v1`).
+- **Jarvis** has no API to push data to: the link is read when it is added as a knowledge source, so add it again to
+  refresh what Jarvis knows. Anyone with the link can read the briefing; create a new link to revoke it. The briefing
+  stays under 19,000 characters.
+- **Google Drive and OneDrive**: accounts connected before this version must be connected again to allow file access.
+  Google Drive takes files of up to 5 MB from titoForce. Each person can save 60 files an hour.
+- **Kindle**: Amazon only accepts documents from addresses on the person's _Approved Personal Document E-mail List_,
+  so add the address titoForce sends from (the person's mailbox, or `TITO_EMAIL_FROM`). Each person can send 20
+  documents an hour.
+- **Apple**: there is no iMessage or FaceTime API for servers. The links open Messages or FaceTime on the device,
+  which must have them (iPhone, iPad or Mac).
 
 ### File storage
 
@@ -1126,7 +1188,9 @@ titoForce covers the core of each product area but none of these products in ful
 
 - **Lead conversion recovery**: if the server stops during conversion, its database claim remains. Before deleting the
   corresponding row from `lead_conversion_claims`, check the lead and any partially created records.
-- **Integrations**: emails and templates are plain text, without formatting or images. Shared inboxes have no
+- **Integrations**: emails and templates are plain text, without formatting or images. TitoDocs documents are created
+  empty, Jarvis reads its briefing only when the link is added, Open-Workflows exports must be added by hand, and
+  there is no Slack or Teams app for working in titoForce from them (slash commands, two-way sync). Shared inboxes have no
   assignment rules or round robin. Text messages cannot carry pictures, and calls are neither recorded nor made from
   the browser.
 - **Sales and finance**: multi-currency, territories, CPQ pricing rules.

@@ -201,29 +201,65 @@ async function request<T>(method: Method, path: string, body?: unknown, opts: Re
     throw new ApiError(0, 'network_error', t('errors.network'));
   }
   const text = await res.text();
-  let data: unknown = null;
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = null;
-    }
-  }
-  if (!res.ok) {
-    const err = (data as ApiErrorBody | null)?.error;
-    if (res.status === 401 && !path.startsWith('/api/auth/')) unauthorizedHandler?.(path);
-    // GraphQL reports invalid queries as `{ errors: [{ message }] }` rather than the usual `{ error }` envelope.
-    const graphqlErrors = (data as { errors?: { message?: string }[] } | null)?.errors;
-    if (!err && Array.isArray(graphqlErrors) && graphqlErrors.length) {
-      throw new ApiError(res.status, 'graphql', graphqlErrors.map((e) => e.message ?? '').join('\n'), data);
-    }
-    throw new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? `Request failed (${res.status})`, err?.details);
-  }
+  const data = parseJson(text);
+  if (!res.ok) throw responseError(res, path, data);
   return data as T;
+}
+
+function parseJson(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function responseError(res: Response, path: string, data: unknown): ApiError {
+  const err = (data as ApiErrorBody | null)?.error;
+  if (res.status === 401 && !path.startsWith('/api/auth/')) unauthorizedHandler?.(path);
+  // GraphQL reports invalid queries as `{ errors: [{ message }] }` rather than the usual `{ error }` envelope.
+  const graphqlErrors = (data as { errors?: { message?: string }[] } | null)?.errors;
+  if (!err && Array.isArray(graphqlErrors) && graphqlErrors.length) {
+    return new ApiError(res.status, 'graphql', graphqlErrors.map((e) => e.message ?? '').join('\n'), data);
+  }
+  return new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? `Request failed (${res.status})`, err?.details);
+}
+
+function attachmentFileName(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const encoded = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      // Fall back to the ASCII filename if the extended value is malformed.
+    }
+  }
+  return disposition.match(/filename\s*=\s*"([^"]*)"/i)?.[1] ?? null;
+}
+
+async function download(path: string, opts: RequestOptions = {}): Promise<{ blob: Blob; fileName: string | null }> {
+  const headers: Record<string, string> = { accept: '*/*', 'x-tito-locale': getLocale() };
+  const org = opts.org !== undefined ? opts.org : organization;
+  if (org) headers['x-tito-org'] = org;
+  const native = isNativeApp();
+  if (native && !serverUrl()) throw new ApiError(401, 'unauthenticated', t('errors.api.unauthenticated'));
+  const token = deviceToken(org);
+  if (token) headers.authorization = 'Bearer ' + token;
+  let res: Response;
+  try {
+    res = await fetch(serverUrl() + path, { method: 'GET', headers, credentials: native ? 'omit' : 'same-origin' });
+  } catch {
+    throw new ApiError(0, 'network_error', t('errors.network'));
+  }
+  if (!res.ok) throw responseError(res, path, parseJson(await res.text()));
+  return { blob: await res.blob(), fileName: attachmentFileName(res.headers.get('content-disposition')) };
 }
 
 export const api = {
   get: <T>(path: string, opts?: RequestOptions) => request<T>('GET', path, undefined, opts),
+  download: (path: string, opts?: RequestOptions) => download(path, opts),
   post: <T>(path: string, body?: unknown, opts?: RequestOptions) => request<T>('POST', path, body, opts),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),

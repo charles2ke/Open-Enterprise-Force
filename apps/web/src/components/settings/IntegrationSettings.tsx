@@ -1,6 +1,6 @@
 import type { ConnectedAccountDTO, ImapAccountRequest, IntegrationProvider, SyncResponse, SyncResult, UnmatchedMailAction, UserDTO } from '@titoforce/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CalendarDays, CalendarSync, CircleAlert, Ellipsis, Inbox, type LucideIcon, Mail, Pencil, Phone, Plug, RefreshCw, Trash2, X } from 'lucide-react';
+import { BrainCircuit, CalendarDays, CalendarSync, CircleAlert, Ellipsis, Inbox, type LucideIcon, Mail, Pencil, Phone, Plug, RefreshCw, Trash2, X } from 'lucide-react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { api, errorMessage } from '../../api.ts';
@@ -315,6 +315,17 @@ function ImapModal({ account, onClose }: { account?: ConnectedAccountDTO; onClos
       setSmtpSecure(port === 465);
     }
   };
+  /** Open Mail (charles2ke/TitoMail) serves IMAPS on 993 and submissions on 465 when TLS is turned on. */
+  const applyTitoMail = () => {
+    const domain = address.split('@')[1]?.trim().toLowerCase();
+    const host = domain && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? `mail.${domain}` : '';
+    if (!imapHost.trim()) setImapHost(host);
+    if (!smtpHost.trim()) setSmtpHost(host);
+    setImapPort('993');
+    setImapSecure(true);
+    setSmtpPort('465');
+    setSmtpSecure(true);
+  };
   const save = useMutation({
     mutationFn: () => {
       const smtp = smtpHost.trim();
@@ -369,6 +380,14 @@ function ImapModal({ account, onClose }: { account?: ConnectedAccountDTO; onClos
             <input id="imap-password" className="input" type="password" autoComplete="off" required={!account} value={password} onChange={(e) => setPassword(e.target.value)} />
           </FormField>
         </div>
+        {!account && (
+          <div className="space-y-1 rounded-md bg-slate-50 px-3 py-2">
+            <Button size="sm" icon={Mail} onClick={applyTitoMail}>
+              {t('connectors.titoMail.preset')}
+            </Button>
+            <p className="text-xs text-slate-500">{t('connectors.titoMail.presetHelp')}</p>
+          </div>
+        )}
         <FormField label={t('integrationSettings.imap.username')} htmlFor="imap-username" help={t('integrationSettings.imap.usernameHelp')}>
           <input id="imap-username" className="input" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />
         </FormField>
@@ -702,6 +721,79 @@ export function CalendarFeedCard() {
           )}
         </div>
       </div>
+    </Card>
+  );
+}
+
+/** A private link to a plain-text briefing of the user's work, added to Jarvis (charles2ke/Jarvis) as a knowledge source. */
+export function JarvisFeedCard() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const status = useIntegrationStatus();
+  const [url, setUrl] = useState<string | null>(null);
+  const enabled = status.data?.jarvisFeed.enabled ?? false;
+  const create = useMutation({
+    mutationFn: () => api.post<{ url: string }>('/api/integrations/jarvis-feed'),
+    onSuccess: (r) => {
+      setUrl(r.url);
+      return invalidateIntegrations(qc);
+    },
+  });
+  const remove = useMutation({
+    mutationFn: () => api.del('/api/integrations/jarvis-feed'),
+    onSuccess: () => {
+      setUrl(null);
+      toast.success(t('connectors.jarvis.turnedOff'));
+      return invalidateIntegrations(qc);
+    },
+  });
+  const renew = async () => {
+    if (await confirm({ title: t('connectors.jarvis.renewTitle'), message: t('connectors.jarvis.renewMessage'), confirmLabel: t('connectors.jarvis.renew') })) create.mutate();
+  };
+  const turnOff = async () => {
+    if (await confirm({ title: t('connectors.jarvis.turnOffTitle'), message: t('connectors.jarvis.turnOffMessage'), confirmLabel: t('connectors.jarvis.turnOff'), danger: true })) remove.mutate();
+  };
+  return (
+    <Card
+      title={
+        <span className="flex items-center gap-2">
+          <BrainCircuit className="size-4 text-slate-400" aria-hidden />
+          {t('connectors.jarvis.title')}
+        </span>
+      }
+    >
+      <section className="space-y-3" aria-label={t('connectors.jarvis.title')}>
+        <p className="text-sm text-slate-600">{t('connectors.jarvis.help')}</p>
+        <ErrorBanner error={create.error ?? remove.error} />
+        {url ? (
+          <div className="space-y-1.5">
+            <CopyField value={url} label={t('connectors.jarvis.title')} />
+            <p className="text-xs text-amber-700">{t('connectors.jarvis.copyNow')}</p>
+          </div>
+        ) : enabled ? (
+          <p className="flex items-center gap-2 text-sm text-slate-700">
+            <Badge color="green">{t('connectors.jarvis.on')}</Badge>
+            {t('connectors.jarvis.active')}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          {enabled || url ? (
+            <>
+              <Button loading={create.isPending} onClick={() => void renew()}>
+                {t('connectors.jarvis.renew')}
+              </Button>
+              <Button variant="ghost" loading={remove.isPending} onClick={() => void turnOff()}>
+                {t('connectors.jarvis.turnOff')}
+              </Button>
+            </>
+          ) : (
+            <Button variant="primary" loading={create.isPending} disabled={status.isLoading} onClick={() => create.mutate()}>
+              {t('connectors.jarvis.create')}
+            </Button>
+          )}
+        </div>
+      </section>
     </Card>
   );
 }

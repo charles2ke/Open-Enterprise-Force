@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AutomationAction, AutomationActionType, AutomationDef, FilterGroup, ObjectDef, TriggerType } from '@titoforce/shared';
-import { History, Info, Pencil, Plus, Search, Trash, Workflow } from 'lucide-react';
+import { Download, History, Info, Pencil, Plus, Search, Trash, Workflow } from 'lucide-react';
 import { useId, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { api, errorMessage } from '../../api.ts';
@@ -12,6 +12,7 @@ import { Button, EmptyState, ErrorBanner, FormField, IconButton, Loading, Modal,
 import { inSentence, type MessageKey, t } from '../../i18n/index.ts';
 import { fieldDef, formatDateTime, relativeTime } from '../../lib/format.ts';
 import { useObjects } from '../../lib/hooks.ts';
+import { saveBlob } from '../../lib/integrations.ts';
 
 const TRIGGERS: { id: TriggerType; label: MessageKey; short: MessageKey }[] = [
   { id: 'created', label: 'setupAutomations.triggers.created.label', short: 'setupAutomations.triggers.created.short' },
@@ -19,8 +20,15 @@ const TRIGGERS: { id: TriggerType; label: MessageKey; short: MessageKey }[] = [
   { id: 'saved', label: 'setupAutomations.triggers.saved.label', short: 'setupAutomations.triggers.saved.short' },
   { id: 'deleted', label: 'setupAutomations.triggers.deleted.label', short: 'setupAutomations.triggers.deleted.short' },
 ];
-const DELETE_TYPES: AutomationActionType[] = ['update_related', 'create_record', 'notify', 'webhook'];
+const DELETE_TYPES: AutomationActionType[] = ['update_related', 'create_record', 'notify', 'webhook', 'post_message'];
 const MAX_WATCH = 20;
+
+/** Downloads the automation as an Open-Workflows (charles2ke/Open-Workflows) workflow. */
+async function exportOpenWorkflows(a: AutomationDef): Promise<void> {
+  const workflow = await api.get<unknown>(`/api/automations/${encodeURIComponent(a.id)}/open-workflows`);
+  const base = a.name.trim().replace(/[^\p{L}\p{N} _-]+/gu, '').replace(/\s+/g, '-').toLowerCase() || 'automation';
+  saveBlob(new Blob([`${JSON.stringify(workflow, null, 2)}\n`], { type: 'application/json' }), `${base}.open-workflows.json`);
+}
 
 const watchable = (t: TriggerType) => t === 'updated' || t === 'saved';
 
@@ -394,6 +402,12 @@ export default function Automations() {
                             <History className="size-4" aria-hidden />
                           </Link>
                           <IconButton icon={Pencil} label={t('setupAutomations.edit', { name: a.name })} disabled={!objects.data} onClick={() => setEditing(a)} />
+                          <IconButton
+                            icon={Download}
+                            label={t('connectors.automation.export', { name: a.name })}
+                            title={t('connectors.automation.exportHelp')}
+                            onClick={() => exportOpenWorkflows(a).catch((err: unknown) => toast.error(errorMessage(err)))}
+                          />
                           <IconButton
                             icon={Trash}
                             label={t('setupAutomations.list.delete', { name: a.name })}
