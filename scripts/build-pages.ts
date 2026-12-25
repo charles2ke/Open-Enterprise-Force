@@ -119,7 +119,7 @@ function demoPage(siteTitle: string, tagline: string, steps: DemoStep[]): string
   body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #0f172a; background: #f8fafc; }
   a { color: var(--accent); }
   header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 12px 20px;
-    background: linear-gradient(120deg, #4f46e5, #0ea5e9); color: #fff; }
+    background: linear-gradient(120deg, #4f46e5, #0369a1); color: #fff; }
   header h1 { margin: 0; font-size: 18px; }
   header p { margin: 0; font-size: 13px; opacity: .9; }
   header nav a { color: #fff; margin-left: 14px; font-weight: 600; }
@@ -211,7 +211,12 @@ function go(i, replace) {
   $('prev').disabled = current === 0;
   $('next').disabled = current === steps.length - 1;
   buttons.forEach((b, j) => (j === current ? b.setAttribute('aria-current', 'step') : b.removeAttribute('aria-current')));
-  buttons[current].scrollIntoView({ block: 'nearest' });
+  const buttonRect = buttons[current].getBoundingClientRect();
+  const asideRect = aside.getBoundingClientRect();
+  const top = asideRect.top + aside.clientTop;
+  const bottom = top + aside.clientHeight;
+  if (buttonRect.top < top) aside.scrollTop += buttonRect.top - top;
+  else if (buttonRect.bottom > bottom) aside.scrollTop += buttonRect.bottom - bottom;
   document.title = step.title + ' · Demo tour · ' + ${JSON.stringify(siteTitle).replace(/</g, '\\u003c')};
   const hash = '#' + step.id;
   if (location.hash !== hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash);
