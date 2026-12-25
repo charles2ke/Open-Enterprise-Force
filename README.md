@@ -9,7 +9,8 @@ project (v0.1), not a drop-in replacement for any of them. See [What is not ther
 
 ## Screenshots
 
-All screenshots show the demo company. Select one to see it full size.
+All screenshots show the demo company. Select one to see it full size, or step through them in the
+[demo tour](https://charles2ke.github.io/Open-Enterprise-Force/demo/).
 
 ### Sales
 
