@@ -17,6 +17,7 @@
     "build": "npm run build -w @titoforce/web",
     "start": "npm run start -w @titoforce/server",
     "test": "npm run test -w @titoforce/shared && npm run test -w @titoforce/server",
+    "lint": "biome lint .",
     "typecheck": "tsc --noEmit -p . && npm run typecheck --workspaces --if-present",
     "i18n:check": "npm run i18n:check -w @titoforce/web",
     "e2e": "npm run build && playwright test",
@@ -25,6 +26,7 @@
     "files": "npm run files -w @titoforce/server --"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@playwright/test": "^1.65.1",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
