@@ -987,6 +987,37 @@ SQLite (built into Node.js) is the default. For PostgreSQL, set `TITO_DATABASE_U
 created on first start, and the same migrations run on both databases. On PostgreSQL, `npm run db:reset` drops every
 titoForce table and organization schema, so it only runs when confirmed: `npm run db:reset -- --yes`.
 
+## Deployment
+
+For a production server, use Node.js 24 or newer and install from the committed
+lockfile. Build the web app before starting the API:
+
+```bash
+npm ci
+npm run build
+NODE_ENV=production npm start
+```
+
+Use a separate database and credentials for each environment. PostgreSQL is
+recommended for a shared or multi-organization server; do not share a SQLite
+file between replicas. Before first start, set `TITO_DATABASE_URL`,
+`TITO_ADMIN_EMAIL`, `TITO_ADMIN_PASSWORD`, and a stable randomly generated
+`TITO_SECRET_KEY` in the deployment's secret store. Set `TITO_SEED_DEMO=false`
+and leave `TITO_ALLOW_SIGNUP=false` unless open signup is intended. Keep the
+database and file-storage bucket private.
+
+Terminate TLS at a trusted reverse proxy and set `TITO_PUBLIC_URL` to the public
+HTTPS address. Set `TITO_TRUST_PROXY=true` only when direct server access is
+blocked and the proxy overwrites forwarding headers. The server exposes
+`/api/health` for health checks and writes structured Fastify logs to stdout;
+configure log collection and database backups in the hosting environment. Back
+up `TITO_SECRET_KEY` separately from the database, since encrypted credentials
+cannot be recovered without it.
+
+No container image or cloud-specific infrastructure is prescribed by this
+repository. Configure staging, production secrets, network policy, backups, and
+monitoring in the deployment platform you choose.
+
 ## Mobile apps
 
 **Installable web app.** Production builds (`npm run build`) include a web app manifest and a service worker, so
