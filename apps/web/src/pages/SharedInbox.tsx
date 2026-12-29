@@ -6,6 +6,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { api, errorMessage, qs } from '../api.ts';
 import { useToast } from '../components/feedback.tsx';
 import { downloadUrl } from '../components/record/RecordFiles.tsx';
+import { MessageField } from '../components/RichText.tsx';
 import { Avatar, Badge, Button, cx, EmptyState, ErrorBanner, Loading, Toggle } from '../components/ui.tsx';
 import { t, tx } from '../i18n/index.ts';
 import { formatDateTime, relativeTime } from '../lib/format.ts';
@@ -193,6 +194,7 @@ function ReplyBox({ c }: { c: InboxConversationDetail }) {
   const integ = useIntegrationStatus();
   const trackingAllowed = integ.data?.emailTracking ?? false;
   const [body, setBody] = useState('');
+  const [html, setHtml] = useState<string | null>(null);
   const [cc, setCc] = useState('');
   const [showCc, setShowCc] = useState(false);
   const [track, setTrack] = useState(true);
@@ -200,11 +202,12 @@ function ReplyBox({ c }: { c: InboxConversationDetail }) {
   const to = [...c.messages].reverse().find((m) => m.direction === 'inbound')?.from ?? c.counterpart;
   const send = useMutation({
     mutationFn: (done: boolean) => {
-      const input: InboxReplyRequest = { body, cc: splitAddresses(cc), done, ...(trackingAllowed ? { track } : {}) };
+      const input: InboxReplyRequest = { body, html, cc: splitAddresses(cc), done, ...(trackingAllowed ? { track } : {}) };
       return api.post<SendEmailResult>(`/api/inbox/conversations/${c.id}/reply`, input);
     },
     onSuccess: async (_r, done) => {
       setBody('');
+      setHtml(null);
       setCc('');
       setShowCc(false);
       await Promise.all([qc.invalidateQueries({ queryKey: ['inbox'] }), invalidateRecordData(qc)]);
@@ -216,6 +219,7 @@ function ReplyBox({ c }: { c: InboxConversationDetail }) {
     send.mutate(false);
   };
   const inbox = integ.data?.inboxes.find((i) => i.id === c.inbox.id);
+  const empty = !body.trim() && !html?.includes('<img');
   return (
     <form onSubmit={submit} className="space-y-2 rounded-xl border border-slate-200 bg-white p-3" aria-label={t('inbox.reply.label')}>
       <p className="truncate text-xs text-slate-500">
@@ -228,7 +232,18 @@ function ReplyBox({ c }: { c: InboxConversationDetail }) {
       </p>
       {showCc && <input className="input" aria-label={t('composers.email.cc')} placeholder={t('composers.email.cc')} value={cc} onChange={(e) => setCc(e.target.value)} />}
       <ErrorBanner error={send.error} />
-      <textarea className="input min-h-28" required aria-label={t('inbox.reply.message')} placeholder={t('inbox.reply.placeholder')} value={body} onChange={(e) => setBody(e.target.value)} />
+      <MessageField
+        className="min-h-28"
+        required
+        label={t('inbox.reply.message')}
+        placeholder={t('inbox.reply.placeholder')}
+        body={body}
+        html={html}
+        onChange={(m) => {
+          setBody(m.body);
+          setHtml(m.html);
+        }}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-slate-400">
           {c.record &&
@@ -243,11 +258,11 @@ function ReplyBox({ c }: { c: InboxConversationDetail }) {
         <div className="flex flex-wrap items-center gap-2">
           {trackingAllowed && <Toggle checked={track} onChange={setTrack} label={t('composers.email.track')} />}
           {c.status === 'open' && (
-            <Button size="sm" disabled={send.isPending || !body.trim()} onClick={() => send.mutate(true)}>
+            <Button size="sm" disabled={send.isPending || empty} onClick={() => send.mutate(true)}>
               {t('inbox.reply.sendDone')}
             </Button>
           )}
-          <Button type="submit" size="sm" variant="primary" icon={Send} loading={send.isPending} disabled={!body.trim()}>
+          <Button type="submit" size="sm" variant="primary" icon={Send} loading={send.isPending} disabled={empty}>
             {t('composers.email.send')}
           </Button>
         </div>

@@ -669,6 +669,8 @@ const MIGRATIONS: Migration[] = [
       // Rules for new conversations, and who was given the last one in turn.
       `ALTER TABLE shared_inboxes ADD COLUMN assignment ${json}`,
       'ALTER TABLE shared_inboxes ADD COLUMN last_assigned_id TEXT',
+      // Formatted templates; body then has the plain-text version.
+      'ALTER TABLE email_templates ADD COLUMN html TEXT',
     ],
   },
 ];

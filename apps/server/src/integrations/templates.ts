@@ -17,6 +17,7 @@ import { assertSetup, type Principal } from '../platform/principal.ts';
 import { type RecordService, toFlat } from '../platform/records.ts';
 import type { UserService } from '../platform/users.ts';
 import { AppError, badRequest, forbidden, newId, notFound, nowIso, truncate } from '../util.ts';
+import { cleanEmailHtml, htmlText, placeholderExpression, renderHtml } from './html-email.ts';
 
 const MAX_NAME = 120;
 const MAX_SUBJECT = 255;
@@ -32,12 +33,13 @@ interface TemplateRow {
   object_api_name: string | null;
   subject: string;
   body: string;
+  html: string | null;
   owner_id: string | null;
   created_at: string;
   updated_at: string;
 }
 
-const COLUMNS = 'id, name, object_api_name, subject, body, owner_id, created_at, updated_at';
+const COLUMNS = 'id, name, object_api_name, subject, body, html, owner_id, created_at, updated_at';
 
 export interface EmailTemplateDeps {
   db: Db;
@@ -49,12 +51,12 @@ export interface EmailTemplateDeps {
 const invalidTemplate = (message: string) => new AppError(400, 'invalid_template', message);
 
 /** Every `{{ … }}` placeholder must be a valid expression about the values a rendered template has. */
-function checkPlaceholders(value: string, where: string): void {
+function checkPlaceholders(value: string, where: string, html = false): void {
   for (const placeholder of templatePlaceholders(value)) {
     const shown = truncate(value.slice(placeholder.start, placeholder.end), 80);
     let names: string[];
     try {
-      names = expressionIdentifiers(placeholder.expression.trim());
+      names = expressionIdentifiers(html ? placeholderExpression(placeholder.expression) : placeholder.expression.trim());
     } catch (err) {
       throw invalidTemplate(`Invalid placeholder "${shown}" in the ${where}: ${(err as Error).message}`);
     }
@@ -92,8 +94,8 @@ export class EmailTemplateService {
     const now = nowIso();
     const row: TemplateRow = { id: newId('etp'), ...fields, owner_id: input.shared ? null : userId, created_at: now, updated_at: now };
     await this.d.db.run(
-      'INSERT INTO email_templates (id, name, object_api_name, subject, body, owner_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [row.id, row.name, row.object_api_name, row.subject, row.body, row.owner_id, userId, now, now],
+      'INSERT INTO email_templates (id, name, object_api_name, subject, body, html, owner_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [row.id, row.name, row.object_api_name, row.subject, row.body, row.html, row.owner_id, userId, now, now],
     );
     return this.toDTO(principal, row);
   }
@@ -105,11 +107,12 @@ export class EmailTemplateService {
       throw badRequest('A personal template cannot become an organization template or the other way round: create a new template instead');
     }
     const row: TemplateRow = { ...current, ...this.validate(input, current.object_api_name), updated_at: nowIso() };
-    await this.d.db.run('UPDATE email_templates SET name = ?, object_api_name = ?, subject = ?, body = ?, updated_at = ? WHERE id = ?', [
+    await this.d.db.run('UPDATE email_templates SET name = ?, object_api_name = ?, subject = ?, body = ?, html = ?, updated_at = ? WHERE id = ?', [
       row.name,
       row.object_api_name,
       row.subject,
       row.body,
+      row.html,
       row.updated_at,
       id,
     ]);
@@ -139,9 +142,11 @@ export class EmailTemplateService {
     }
     const ctx = await this.context(principal, record, to);
     try {
+      const html = template.html ? renderHtml(template.html, ctx) : null;
       return {
         subject: cleanSubject(boundedStringify(renderTemplate(template.subject, ctx), MAX_EXPRESSION_STRING_LENGTH)),
-        body: boundedStringify(renderTemplate(template.body, ctx, { maxOutputLength: MAX_BODY }), MAX_BODY),
+        html,
+        body: html ? htmlText(html) : boundedStringify(renderTemplate(template.body, ctx, { maxOutputLength: MAX_BODY }), MAX_BODY),
       };
     } catch (err) {
       if (err instanceof ExpressionError) throw invalidTemplate(`The template could not be filled in: ${err.message}`);
@@ -218,20 +223,22 @@ export class EmailTemplateService {
     return row;
   }
 
-  private validate(input: EmailTemplateInput, currentObject: string | null): Pick<TemplateRow, 'name' | 'object_api_name' | 'subject' | 'body'> {
+  private validate(input: EmailTemplateInput, currentObject: string | null): Pick<TemplateRow, 'name' | 'object_api_name' | 'subject' | 'body' | 'html'> {
     const name = (input.name ?? '').trim();
     if (!name) throw badRequest('Name is required');
     if (name.length > MAX_NAME) throw badRequest(`The name can be at most ${MAX_NAME} characters`);
     const subject = (input.subject ?? '').trim();
     if (!subject) throw badRequest('Subject is required');
     if (subject.length > MAX_SUBJECT) throw badRequest(`The subject can be at most ${MAX_SUBJECT} characters`);
-    const body = (input.body ?? '').replace(/\r\n?/g, '\n');
+    const html = cleanEmailHtml(input.html);
+    const body = (html ? htmlText(html) : (input.body ?? '')).replace(/\r\n?/g, '\n');
     if (body.length > MAX_BODY) throw badRequest(`The message can be at most ${MAX_BODY.toLocaleString('en-US')} characters`);
     const object = input.object === undefined ? currentObject : input.object?.trim() || null;
     if (object && object !== currentObject && !this.d.metadata.get(object)) throw badRequest(`Unknown object "${truncate(object, 64)}"`);
     checkPlaceholders(subject, 'subject');
-    checkPlaceholders(body, 'message');
-    return { name, object_api_name: object, subject, body };
+    if (html) checkPlaceholders(html, 'message', true);
+    else checkPlaceholders(body, 'message');
+    return { name, object_api_name: object, subject, body, html };
   }
 
   private toDTO(principal: Principal, r: TemplateRow): EmailTemplateDTO {
@@ -242,6 +249,7 @@ export class EmailTemplateService {
       object: r.object_api_name,
       subject: r.subject,
       body: r.body,
+      html: r.html,
       shared,
       ownerId: r.owner_id,
       canEdit: !shared || !principal.permissions || principal.permissions.setup,

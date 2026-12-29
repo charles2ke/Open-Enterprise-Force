@@ -1066,6 +1066,8 @@ export interface SendEmailRequest {
   cc?: string[];
   subject: string;
   body: string;
+  /** The message with formatting, links and images: replaces `body`, which the recipient's plain-text version is then made from. */
+  html?: string | null;
   /** Mailbox to send from (default: the user's first mailbox that can send, then the organization relay); may be a shared inbox's. */
   accountId?: string | null;
   /** Activity id of the email being answered (sets the threading headers). */
@@ -1098,6 +1100,8 @@ export interface EmailTemplateDTO {
   object: string | null;
   subject: string;
   body: string;
+  /** The formatted message, if the template has formatting (`body` is then its plain-text version). */
+  html: string | null;
   /** Organization templates are managed in Setup and offered to everyone; the others are the user's own. */
   shared: boolean;
   ownerId: string | null;
@@ -1112,6 +1116,8 @@ export interface EmailTemplateInput {
   object?: string | null;
   subject: string;
   body: string;
+  /** A message with formatting: replaces `body`. Without it the template is plain text. */
+  html?: string | null;
   /** Create an organization template (needs Setup access). Cannot change later. */
   shared?: boolean;
 }
@@ -1123,6 +1129,7 @@ export interface EmailTemplateInput {
 export interface RenderedEmailTemplate {
   subject: string;
   body: string;
+  html: string | null;
 }
 
 // ---------- Shared inboxes ----------
@@ -1240,6 +1247,8 @@ export interface ConversationQuery {
 /** Answers the customer from the inbox's address (the reply goes to the sender of the latest message from outside). */
 export interface InboxReplyRequest {
   body: string;
+  /** The message with formatting; replaces `body`. */
+  html?: string | null;
   cc?: string[];
   attachmentIds?: string[];
   track?: boolean;

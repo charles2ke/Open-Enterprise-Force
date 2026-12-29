@@ -12,6 +12,7 @@ import { calendarLabel, callOutcomeLabel, contactPoints, formatBytes, formatDura
 import { useConfirm, useToast } from '../feedback.tsx';
 import { Button, cx, ErrorBanner, Popover, Spinner, Toggle } from '../ui.tsx';
 import { useEmailTemplates } from '../EmailTemplates.tsx';
+import { MessageField } from '../RichText.tsx';
 import { useRecordFiles } from './RecordFiles.tsx';
 
 /** Prefills the email composer, e.g. to answer an email from the timeline. */
@@ -42,6 +43,7 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
   const [showCc, setShowCc] = useState(false);
   const [subject, setSubject] = useState(draft?.subject ?? '');
   const [body, setBody] = useState('');
+  const [html, setHtml] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [attachmentIds, setAttachmentIds] = useState<string[]>([]);
   const [accountId, setAccountId] = useState<string | null>(null);
@@ -70,6 +72,7 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
         cc: splitAddresses(cc),
         subject: subject.trim(),
         body,
+        html,
         accountId: logOnly ? null : from || null,
         inReplyTo: draft?.inReplyTo ?? null,
         files: await Promise.all(files.map(async (f) => ({ fileName: f.name, contentType: f.type || null, data: await readAsDataUrl(f) }))),
@@ -83,6 +86,7 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
     onSuccess: async (res) => {
       setSubject('');
       setBody('');
+      setHtml(null);
       setCc('');
       setFiles([]);
       setAttachmentIds([]);
@@ -99,6 +103,7 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
       // A reply keeps its subject, so the email stays in the same conversation.
       if (!draft) setSubject(rendered.subject);
       setBody(rendered.body);
+      setHtml(rendered.html);
       setTemplate({ id: tpl.id, name: tpl.name });
     },
     onError: (e) => toast.error(errorMessage(e)),
@@ -188,13 +193,17 @@ export function EmailComposer({ def, record, draft, onCancelReply }: { def: Obje
           <span className="min-w-0 truncate">{t('emailTemplates.picker.using', { name: template.name })}</span>
         </p>
       )}
-      <textarea
-        className="input min-h-24"
-        aria-label={t('composers.email.message')}
+      <MessageField
+        className="min-h-24"
+        label={t('composers.email.message')}
         placeholder={t(canSend ? 'composers.email.messagePlaceholder' : 'composers.email.loggedMessagePlaceholder')}
-        value={body}
-        aria-busy={fill.isPending}
-        onChange={(e) => setBody(e.target.value)}
+        body={body}
+        html={html}
+        busy={fill.isPending}
+        onChange={(m) => {
+          setBody(m.body);
+          setHtml(m.html);
+        }}
       />
       {(files.length > 0 || existing.length > 0) && (
         <ul className="flex flex-wrap gap-1" aria-label={t('composers.email.attachments')}>

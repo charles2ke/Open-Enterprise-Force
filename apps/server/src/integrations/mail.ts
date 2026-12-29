@@ -13,6 +13,7 @@ import { AppError, badRequest, chunk, conflict, forbidden, newId, notFound, nowI
 import { type Account, type AccountService, internalAddresses, type PasswordCredentials, type StoredSettings, type SyncState } from './accounts.ts';
 import type { AttachmentService, FileContent, StagedFiles } from './attachments.ts';
 import { sha256 } from './crypto.ts';
+import { cleanEmailHtml, emailDocument, htmlText, inlineImages } from './html-email.ts';
 import { gmailSend, syncGmail } from './google.ts';
 import type { AccountInbox, InboxNotice, InboxService } from './inboxes.ts';
 import { appendToSent, closeImap, mailServerError, openImap, smtpTransport, syncImap } from './imap.ts';
@@ -166,7 +167,8 @@ export class MailService {
     if (to.length + cc.length > MAX_RECIPIENTS) throw badRequest(`An email can have at most ${MAX_RECIPIENTS} recipients`);
     const subject = cleanSubject(input.subject);
     if (!subject) throw badRequest('Subject is required');
-    const body = (input.body ?? '').replace(/\r\n?/g, '\n');
+    const formatted = cleanEmailHtml(input.html);
+    const body = (formatted ? htmlText(formatted) : (input.body ?? '')).replace(/\r\n?/g, '\n');
     if (body.length > MAX_BODY) throw badRequest(`The message can be at most ${MAX_BODY.toLocaleString('en-US')} characters`);
     const templateId = input.templateId ? (await this.d.templates.usable(principal, input.templateId)).id : null;
 
@@ -204,8 +206,10 @@ export class MailService {
     const sentAt = nowIso();
     let provider = 'manual';
     // Only emails that are actually sent can be opened; the organization decides whether they are tracked.
-    const tracking = channel.mode !== 'log' && input.track !== false ? await this.d.tracking.prepare(body) : null;
+    const tracking = channel.mode !== 'log' && input.track !== false ? await this.d.tracking.prepare(body, formatted) : null;
     if (channel.mode !== 'log') {
+      const document = tracking?.html ?? (formatted ? emailDocument(formatted) : null);
+      const images = document && formatted ? inlineImages(document, messageId) : { html: document, files: [] };
       const raw = await buildMime({
         from: { name: user.name, address: fromAddress },
         replyTo: channel.mode === 'relay' ? user.email : null,
@@ -213,11 +217,11 @@ export class MailService {
         cc,
         subject,
         text: body,
-        html: tracking?.html,
+        html: images.html,
         messageId,
         inReplyTo,
         references,
-        files,
+        files: [...files, ...images.files],
       });
       const delivered = await this.deliver(channel, raw, { from: fromAddress, to: [...to, ...cc] });
       provider = delivered.provider;

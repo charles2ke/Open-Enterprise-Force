@@ -43,6 +43,9 @@ declare module 'fastify' {
   }
 }
 
+/** Body limit of routes that take formatted messages, whose images are part of the HTML. */
+export const HTML_LIMIT = 5 * 1024 * 1024;
+
 export const SESSION_COOKIE = 'tf_session';
 
 /** Each organization has its own session cookie, so one browser can stay signed in to several (e.g. a sandbox). */

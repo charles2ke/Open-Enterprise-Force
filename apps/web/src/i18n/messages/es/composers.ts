@@ -93,4 +93,21 @@ export default {
     addedTo: 'Reunión añadida a su calendario ({calendar})',
     calendarError: 'Se ha guardado la reunión, pero su calendario no la ha aceptado: {error}',
   },
+
+  format: {
+    toggle: 'Formato',
+    toolbar: 'Herramientas de formato',
+    bold: 'Negrita',
+    italic: 'Cursiva',
+    underline: 'Subrayado',
+    heading: 'Título',
+    bullets: 'Lista con viñetas',
+    numbers: 'Lista numerada',
+    link: 'Enlace',
+    linkAddress: 'Dirección del enlace',
+    addLink: 'Añadir enlace',
+    removeLink: 'Quitar enlace',
+    image: 'Insertar imagen',
+    imageInvalid: 'Elija una imagen PNG, JPEG, GIF o WebP de {limit} como máximo',
+  },
 } satisfies Translation['composers'];

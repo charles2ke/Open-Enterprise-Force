@@ -671,6 +671,7 @@ export class InboxService {
       cc: input.cc,
       subject,
       body: input.body,
+      html: input.html,
       accountId: row.account_id,
       inReplyTo: last.activity_id,
       attachmentIds: input.attachmentIds,

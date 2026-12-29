@@ -350,6 +350,7 @@ export const sendEmail = z.object({
   cc: z.array(emailAddress).max(50).optional(),
   subject: shortText,
   body: z.string().max(100_000),
+  html: z.string().max(2_000_000).nullish(),
   accountId: id.nullish(),
   inReplyTo: id.nullish(),
   files: z.array(uploadFile).max(10).optional(),
@@ -365,6 +366,7 @@ export const emailTemplate = z.object({
   object: z.string().max(64).nullish(),
   subject: z.string().max(1000),
   body: z.string().max(200_000),
+  html: z.string().max(2_000_000).nullish(),
   shared: z.boolean().optional(),
 });
 
@@ -400,6 +402,7 @@ export const conversationUpdate = z.object({ status: z.enum(['open', 'done']).op
 
 export const inboxReply = z.object({
   body: z.string().max(100_000),
+  html: z.string().max(2_000_000).nullish(),
   cc: z.array(emailAddress).max(50).optional(),
   attachmentIds: z.array(id).max(10).optional(),
   track: z.boolean().optional(),

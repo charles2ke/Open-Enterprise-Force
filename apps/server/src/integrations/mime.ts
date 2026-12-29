@@ -75,6 +75,8 @@ export interface OutgoingFile {
   fileName: string;
   contentType: string;
   data: Buffer;
+  /** Content-ID of an image the HTML shows. */
+  cid?: string;
 }
 
 export interface OutgoingEmail {
@@ -84,7 +86,7 @@ export interface OutgoingEmail {
   cc: string[];
   subject: string;
   text: string;
-  /** HTML alternative of the text (only tracked emails have one). */
+  /** HTML alternative of the text (formatted and tracked emails have one). */
   html?: string | null;
   messageId: string;
   inReplyTo?: string | null;
@@ -108,7 +110,7 @@ export function buildMime(m: OutgoingEmail): Promise<Buffer> {
     date: new Date(),
     inReplyTo: m.inReplyTo ?? undefined,
     references: m.references?.length ? m.references : undefined,
-    attachments: m.files.map((f) => ({ filename: f.fileName, contentType: f.contentType, content: f.data })),
+    attachments: m.files.map((f) => ({ filename: f.fileName, contentType: f.contentType, content: f.data, cid: f.cid, contentDisposition: f.cid ? ('inline' as const) : undefined })),
     disableFileAccess: true,
     disableUrlAccess: true,
   });
