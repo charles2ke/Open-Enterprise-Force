@@ -1,0 +1,233 @@
+import type { CrmRecord, RecordData } from '@titoforce/shared';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { PostingService } from '../src/modules/posting.ts';
+import type { Principal } from '../src/platform/principal.ts';
+import { buildServices, type Services } from '../src/services.ts';
+import { isoDate } from '../src/util.ts';
+import { createTestServices, demoUser, principal } from './helpers.ts';
+
+let s: Services;
+let admin: Principal;
+let benjamin: Principal;
+let mateo: Principal;
+let accounts: Record<string, string | null>;
+let account: CrmRecord;
+
+beforeAll(async () => {
+  s = await createTestServices();
+  [admin, benjamin, mateo] = await Promise.all(['admin', 'benjamin', 'mateo'].map((k) => principal(s, k)));
+  accounts = { ...(await s.posting.status(admin)).accounts };
+  account = (await s.records.query(admin, 'account', { pageSize: 1 })).records[0]!;
+});
+afterAll(() => s?.close());
+
+const today = () => isoDate(new Date());
+
+async function find(object: string, field: string, value: string): Promise<CrmRecord[]> {
+  return (await s.records.query(admin, object, { filters: { match: 'all', rules: [{ field, op: 'eq', value }] }, pageSize: 100 })).records;
+}
+
+/** What automatic entries posted for a document, in total and per account. */
+async function ledger(id: string): Promise<{ entries: CrmRecord[]; net: Record<string, number> }> {
+  const rows = await s.db.all<{ record_id: string }>("SELECT record_id FROM posting_records WHERE source_id = ? AND kind = 'gl'", [id]);
+  const entries: CrmRecord[] = [];
+  const net: Record<string, number> = {};
+  for (const row of rows) {
+    const entry = await s.records.get(admin, 'journal_entry', row.record_id);
+    expect(entry.fields).toMatchObject({ status: 'Posted', difference: 0 });
+    entries.push(entry);
+    for (const l of await find('journal_line', 'journal_entry', entry.id)) {
+      const key = Object.keys(accounts).find((k) => accounts[k] === l.fields.gl_account) ?? String(l.fields.gl_account);
+      net[key] = Math.round(((net[key] ?? 0) + Number(l.fields.debit ?? 0) - Number(l.fields.credit ?? 0)) * 100) / 100;
+      if (!net[key]) delete net[key];
+    }
+  }
+  return { entries, net };
+}
+
+async function reconciles(): Promise<void> {
+  const rows = (await s.records.query(admin, 'gl_account', { pageSize: 200 })).records;
+  const sum = (f: string) => rows.reduce((n, r) => n + Number(r.fields[f] ?? 0), 0);
+  expect(sum('total_debits')).toBeCloseTo(sum('total_credits'), 2);
+  for (const item of (await s.records.query(admin, 'inventory_item', { pageSize: 200 })).records) {
+    const moves = await find('stock_movement', 'inventory_item', item.id);
+    expect(moves.reduce((n, m) => n + Number(m.fields.quantity_change), 0), item.name).toBe(Number(item.fields.on_hand ?? 0));
+  }
+  expect((await s.posting.status(admin)).pending).toBe(0);
+}
+
+async function invoice(fields: RecordData, amount: number): Promise<CrmRecord> {
+  const inv = await s.records.create(benjamin, 'invoice', { account: account.id, status: 'Draft', invoice_date: '2025-03-01', ...fields });
+  await s.records.create(benjamin, 'invoice_line', { name: 'Work', invoice: inv.id, quantity: 1, unit_price: amount });
+  return inv;
+}
+
+describe('general ledger posting', () => {
+  it('starts with the demo documents already covered', async () => {
+    expect(await s.posting.status(admin)).toMatchObject({ enabled: true, pending: 0, failed: [] });
+    expect(await s.db.get('SELECT record_id FROM posting_records')).toBeUndefined();
+  });
+
+  it('posts an invoice when it is issued, corrects it when it changes and reverses it when void', async () => {
+    const inv = await invoice({ name: 'INV-P1', tax_rate: 8.25 }, 100);
+    expect((await ledger(inv.id)).entries).toEqual([]);
+
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    let posted = await ledger(inv.id);
+    expect(posted.net).toEqual({ receivable: 108.25, sales_tax: -8.25, revenue: -100 });
+    expect(posted.entries.map((e) => [e.name, e.fields.entry_date, e.fields.invoice])).toEqual([['INV-P1', '2025-03-01', inv.id]]);
+
+    // Unrelated edits and repeated runs post nothing.
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Overdue' });
+    await s.db.run("INSERT INTO posting_queue (record_id, object_api_name, token, created_at) VALUES (?, 'invoice', 'again', ?)", [inv.id, new Date().toISOString()]);
+    await Promise.all([s.posting.drain(), s.posting.drain(), s.posting.drain()]);
+    expect((await ledger(inv.id)).entries).toHaveLength(1);
+
+    await s.records.create(benjamin, 'invoice_line', { name: 'More', invoice: inv.id, quantity: 2, unit_price: 25 });
+    posted = await ledger(inv.id);
+    expect(posted.entries).toHaveLength(3);
+    expect(posted.net).toEqual({ receivable: 162.38, sales_tax: -12.38, revenue: -150 });
+
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Void' });
+    posted = await ledger(inv.id);
+    expect(posted.entries).toHaveLength(4);
+    expect(posted.net).toEqual({});
+    expect(posted.entries.some((e) => e.name === 'INV-P1 #2 (reversal)' && e.fields.entry_date === today())).toBe(true);
+    await reconciles();
+  });
+
+  it('posts bills and payments and reverses them when deleted', async () => {
+    const vendor = (await s.records.query(admin, 'vendor', { pageSize: 1 })).records[0]!;
+    const bill = await s.records.create(benjamin, 'vendor_bill', { name: 'BILL-P1', vendor: vendor.id, status: 'Approved', bill_date: '2025-03-02', amount: 500 });
+    expect((await ledger(bill.id)).net).toEqual({ expense: 500, payable: -500 });
+    const payment = await s.records.create(benjamin, 'payment', { name: 'PAY-P1', direction: 'Outgoing', vendor_bill: bill.id, amount: 200, payment_date: '2025-03-03' });
+    expect((await ledger(payment.id)).net).toEqual({ payable: 200, cash: -200 });
+    await s.records.update(benjamin, 'payment', payment.id, { amount: 250 });
+    expect((await ledger(payment.id)).net).toEqual({ payable: 250, cash: -250 });
+
+    await s.records.delete(admin, 'payment', payment.id);
+    await s.records.delete(admin, 'vendor_bill', bill.id);
+    expect((await ledger(payment.id)).net).toEqual({});
+    expect((await ledger(bill.id)).net).toEqual({});
+    await reconciles();
+  });
+
+  it("uses a product's revenue account", async () => {
+    const own = await s.records.create(admin, 'gl_account', { account_number: '4900', account_name: 'Special', account_type: 'Revenue', active: true });
+    const product = await s.records.create(admin, 'product', { name: 'Special thing', list_price: 10, active: true, revenue_account: own.id });
+    const inv = await invoice({ name: 'INV-P2' }, 40);
+    await s.records.create(benjamin, 'invoice_line', { name: 'Special', invoice: inv.id, product: product.id, quantity: 1, unit_price: 10 });
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    expect((await ledger(inv.id)).net).toEqual({ receivable: 50, revenue: -40, [own.id]: -10 });
+  });
+
+  it('keeps automatic entries in step with their document', async () => {
+    const inv = await invoice({ name: 'INV-P3', status: 'Sent' }, 10);
+    const [entry] = (await ledger(inv.id)).entries;
+    await expect(s.records.update(admin, 'journal_entry', entry!.id, { status: 'Void' })).rejects.toMatchObject({ status: 400 });
+    await expect(s.records.delete(admin, 'journal_entry', entry!.id)).rejects.toMatchObject({ status: 400 });
+    await s.records.update(admin, 'journal_entry', entry!.id, { memo: 'Checked' });
+  });
+
+  it('rolls back a failed posting, reports it and posts it on retry', async () => {
+    const inv = await invoice({ name: 'INV-P4' }, 75);
+    const spy = vi.spyOn(PostingService.prototype as unknown as { mark(): Promise<void> }, 'mark').mockRejectedValue(new Error('Disk full'));
+    const before = (await s.records.query(admin, 'journal_entry', {})).total;
+    try {
+      await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await s.records.query(admin, 'journal_entry', {})).total).toBe(before);
+    expect(await s.posting.status(benjamin)).toMatchObject({ pending: 1, canConfigure: false, failed: [{ recordId: inv.id, name: 'INV-P4', error: 'Disk full' }] });
+    await expect(s.posting.retry(benjamin)).rejects.toMatchObject({ status: 403 });
+    await s.posting.retry(admin);
+    expect((await ledger(inv.id)).net).toEqual({ receivable: 75, revenue: -75 });
+    await reconciles();
+  });
+
+  it('posts what was left in the queue when the server stopped', async () => {
+    const drain = vi.spyOn(PostingService.prototype, 'drain').mockResolvedValue();
+    const inv = await invoice({ name: 'INV-P5', status: 'Sent' }, 20);
+    drain.mockRestore();
+    expect((await ledger(inv.id)).entries).toEqual([]);
+    const restarted = await buildServices(s.config, s.db);
+    await restarted.posting.start();
+    await restarted.posting.stop();
+    expect((await ledger(inv.id)).net).toEqual({ receivable: 20, revenue: -20 });
+  });
+
+  it('leaves documents issued while it was off out, unless asked to include them', async () => {
+    await s.posting.configure(admin, { enabled: false });
+    const skipped = await invoice({ name: 'INV-P6', status: 'Sent' }, 30);
+    await s.posting.configure(admin, { enabled: true });
+    await s.records.update(benjamin, 'invoice', skipped.id, { tax_rate: 10 });
+    expect((await ledger(skipped.id)).entries).toEqual([]);
+    // Once it is a draft again there is nothing to double: the next time it is issued it is posted.
+    await s.records.update(benjamin, 'invoice', skipped.id, { status: 'Draft' });
+    await s.records.update(benjamin, 'invoice', skipped.id, { status: 'Sent' });
+    expect((await ledger(skipped.id)).net).toEqual({ receivable: 33, revenue: -30, sales_tax: -3 });
+    await expect(s.posting.configure(benjamin, { enabled: false })).rejects.toMatchObject({ status: 403 });
+    await expect(s.posting.status(await principal(s, 'liam'))).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('shipments', () => {
+  async function stocked(onHand: number, reorder?: number) {
+    const product = await s.records.create(admin, 'product', { name: `Widget ${Math.random()}`, list_price: 20, active: true });
+    const warehouse = (await find('warehouse', 'name', 'Austin Service Depot'))[0]!;
+    const item = await s.records.create(admin, 'inventory_item', { name: `${product.name} · AUS`, product: product.id, warehouse: warehouse.id, unit_cost: 7.5, reorder_point: reorder ?? null, owner_id: (await demoUser(s, 'mateo')).id });
+    await s.records.create(admin, 'stock_movement', { name: 'Opening', inventory_item: item.id, type: 'Receipt', quantity: onHand, movement_date: today() });
+    const order = await s.records.create(admin, 'sales_order', { name: `SO-${product.name}`, account: account.id, status: 'Confirmed', warehouse: warehouse.id, order_date: today() });
+    await s.records.create(admin, 'sales_order_line', { name: 'Widgets', sales_order: order.id, product: product.id, quantity: 6, unit_price: 20 });
+    const hand = async () => Number((await s.records.get(admin, 'inventory_item', item.id)).fields.on_hand ?? 0);
+    return { product, item, order, hand };
+  }
+
+  it('deduct stock once, post its cost and warn about low stock', async () => {
+    const { item, order, hand } = await stocked(10, 5);
+    const shp = await s.records.create(mateo, 'shipment', { name: 'SHP-P1', sales_order: order.id, status: 'Packed' });
+    expect(await hand()).toBe(10);
+    await s.records.update(mateo, 'shipment', shp.id, { status: 'Shipped' });
+    expect(await hand()).toBe(4);
+    await s.records.update(mateo, 'shipment', shp.id, { status: 'Delivered' });
+    await s.posting.drain();
+    expect(await hand()).toBe(4);
+    expect((await ledger(shp.id)).net).toEqual({ cogs: 45, inventory: -45 });
+    expect((await s.notifications.list((await demoUser(s, 'mateo')).id, 100)).items.map((n) => n.title)).toContain(`📦 Low stock: ${item.name}`);
+
+    // A second shipment of the same order has nothing left to ship.
+    await s.records.create(mateo, 'shipment', { name: 'SHP-P2', sales_order: order.id, status: 'Shipped' });
+    expect(await hand()).toBe(4);
+
+    await s.records.update(mateo, 'shipment', shp.id, { status: 'Packed' });
+    expect(await hand()).toBe(10);
+    expect((await ledger(shp.id)).net).toEqual({});
+    await s.records.update(mateo, 'shipment', shp.id, { status: 'Shipped' });
+    expect(await hand()).toBe(4);
+    await s.records.delete(admin, 'shipment', shp.id);
+    expect(await hand()).toBe(10);
+    expect((await ledger(shp.id)).net).toEqual({});
+    await reconciles();
+  });
+
+  it('keep movements entered by hand, e.g. for a partial shipment', async () => {
+    const { item, order, hand } = await stocked(10);
+    const shp = await s.records.create(mateo, 'shipment', { name: 'SHP-P3', sales_order: order.id, status: 'Packed' });
+    await s.records.create(mateo, 'stock_movement', { name: 'Two now', inventory_item: item.id, type: 'Shipment', quantity: 2, movement_date: today(), shipment: shp.id });
+    await s.records.update(mateo, 'shipment', shp.id, { status: 'Shipped' });
+    expect(await hand()).toBe(8);
+    expect((await ledger(shp.id)).net).toEqual({ cogs: 15, inventory: -15 });
+    await s.records.create(mateo, 'shipment', { name: 'SHP-P4', sales_order: order.id, status: 'Shipped' });
+    expect(await hand()).toBe(4);
+    await reconciles();
+  });
+
+  it('do not ship an order twice when two shipments are sent at the same time', async () => {
+    const { order, hand } = await stocked(20);
+    await Promise.all(['SHP-P5', 'SHP-P6'].map((name) => s.records.create(mateo, 'shipment', { name, sales_order: order.id, status: 'Shipped' })));
+    await s.posting.drain();
+    expect(await hand()).toBe(14);
+    await reconciles();
+  });
+});

@@ -235,6 +235,8 @@ export interface FieldChange {
   to: unknown;
 }
 
+export type RecordWriteHook = (tx: Db, object: string, id: string, before: RecordData | null, after: RecordData | null) => Promise<void>;
+
 export class RecordService {
   private db: Db;
   private metadata: MetadataService;
@@ -244,6 +246,10 @@ export class RecordService {
 
   /** Set by the integrations layer. */
   enrichTimeline: TimelineEnricher | null = null;
+  /** Called inside the transaction of every record write, silent or not (`after` is null for deletions). */
+  onWrite: RecordWriteHook | null = null;
+  /** Set on the instance automatic postings are written with: only it may change them. */
+  writesPostings = false;
 
   constructor(db: Db, metadata: MetadataService, users: UserService, sharing: SharingService, events: EventBus) {
     this.db = db;
@@ -807,6 +813,15 @@ export class RecordService {
     }
   }
 
+  /** Entries and movements posted for a document only change with that document, or the two would disagree. */
+  private async assertNotPosted(db: Db, object: string, id: string, action: 'changed' | 'deleted'): Promise<void> {
+    if (this.writesPostings || (object !== 'journal_entry' && object !== 'stock_movement')) return;
+    // An inventory item still tracks its last movement, and references are cleared, without going through here.
+    if (await db.get('SELECT record_id FROM posting_records WHERE record_id = ?', [id])) {
+      throw badRequest(`This ${object === 'journal_entry' ? 'journal entry' : 'stock movement'} was posted automatically and cannot be ${action}: change the document it was posted for instead`);
+    }
+  }
+
   private assertMutableReceipt(): never {
     throw badRequest('A goods receipt cannot be changed or deleted');
   }
@@ -875,6 +890,7 @@ export class RecordService {
       await indexContactPoints(tx, def, id, fields, true);
       await this.refreshRollups(tx, object, [fields]);
       if (opts.afterInsert) await opts.afterInsert(tx, record);
+      await this.onWrite?.(tx, object, id, null, fields);
     });
 
     if (!opts.silent) {
@@ -953,6 +969,9 @@ export class RecordService {
     for (const k of new Set([...Object.keys(current.fields), ...Object.keys(fields)])) if (!same(current.fields[k], fields[k])) changed.add(k);
     if (newOwner !== current.ownerId) changed.add('owner_id');
     if (!changed.size) return this.present(principal, current, access);
+    if ([...changed].some((k) => k !== 'owner_id' && k !== 'memo' && def.fields.some((f) => f.apiName === k && !f.isCustom && !isComputedField(f)))) {
+      await this.assertNotPosted(this.db, object, id, 'changed');
+    }
 
     const record: CrmRecord = { ...current, name, ownerId: newOwner, fields, updatedAt: now, updatedBy: principal.userId };
     this.checkValidationRules(def, toFlat(record));
@@ -997,6 +1016,7 @@ export class RecordService {
       if (history.length) await this.writeHistory(tx, record, 'updated', history, principal, record.updatedAt);
       if (touchesContactPoints(def, changed)) await indexContactPoints(tx, def, id, fields);
       await this.refreshRollups(tx, object, [current.fields, fields]);
+      await this.onWrite?.(tx, object, id, current.fields, fields);
       return true;
     });
 
@@ -1048,6 +1068,7 @@ export class RecordService {
     const access = await this.recordAccess(principal, def, id);
     if (!access.read) throw notFound(`${def.label} not found`);
     if (!access.delete) throw forbidden(`You cannot delete this ${object} record`);
+    await this.assertNotPosted(this.db, object, id, 'deleted');
     let deleted: CrmRecord[] = [];
     for (;;) {
       const result = await this.db.transaction(async (tx) => {
@@ -1120,6 +1141,7 @@ export class RecordService {
         }
         for (const part of chunk(current.ids, 200)) await tx.run(`DELETE FROM records WHERE id IN (${placeholders(part.length)})`, part);
         await this.writeHistory(tx, current.currentRoot, 'deleted', null, principal, nowIso());
+        for (const rec of current.deleted) await this.onWrite?.(tx, rec.object, rec.id, rec.fields, null);
         for (const o of current.deletedObjects) await this.refreshRollups(tx, o, current.deleted.filter((r) => r.object === o).map((r) => r.fields), 0, deletedIds);
         return current.deleted;
       });

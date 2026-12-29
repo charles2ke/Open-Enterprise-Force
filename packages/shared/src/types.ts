@@ -1532,3 +1532,26 @@ export interface EditConflictDetails {
   updatedAt: string;
   fields: { apiName: string; label: string; value: unknown; by: string | null; at: string }[];
 }
+
+// ---------- Automatic postings ----------
+
+/** Accounts automatic general-ledger postings use. */
+export type PostingAccountKey = 'cash' | 'receivable' | 'inventory' | 'payable' | 'sales_tax' | 'revenue' | 'cogs' | 'expense';
+export type PostingAccounts = Record<PostingAccountKey, string | null>;
+
+export interface PostingSettingsInput {
+  enabled: boolean;
+  /** GL account ids; accounts left out keep their setting. */
+  accounts?: Partial<PostingAccounts>;
+  /** When turning posting on, also post documents issued before (default: leave them out). */
+  includeExisting?: boolean;
+}
+
+export interface PostingStatusDTO {
+  enabled: boolean;
+  accounts: PostingAccounts;
+  canConfigure: boolean;
+  /** Documents waiting to be posted, including failed ones. */
+  pending: number;
+  failed: { recordId: string; object: string; name: string; error: string }[];
+}

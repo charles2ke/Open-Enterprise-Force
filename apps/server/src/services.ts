@@ -14,6 +14,7 @@ import { FormsService } from './modules/forms.ts';
 import { FinanceService } from './modules/finance.ts';
 import { HrService } from './modules/hr.ts';
 import { OperationsSync } from './modules/operations.ts';
+import { PostingService } from './modules/posting.ts';
 import { SalesService } from './modules/sales.ts';
 import { ChallengeStore } from './platform/challenges.ts';
 import { EventBus, JobQueue } from './platform/events.ts';
@@ -64,6 +65,7 @@ export interface Services {
   sales: SalesService;
   hr: HrService;
   finance: FinanceService;
+  posting: PostingService;
   forms: FormsService;
   agents: AgentService;
   integrations: IntegrationService;
@@ -95,6 +97,7 @@ export async function createServices(config: Config, opts: ServiceOptions = {}):
   const s = await buildServices(config, db, opts);
   await s.agents.recoverInterrupted();
   await s.integrations.init();
+  await s.posting.start();
   return s;
 }
 
@@ -156,6 +159,8 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   const finance = new FinanceService(metadata, records);
   // Registers itself on the event bus.
   new OperationsSync(metadata, records, automations, events);
+  // After the automations, which fill in dates and statuses of the documents it posts.
+  const posting = new PostingService(db, metadata, users, sharing, records, notifications, events);
   const forms = new FormsService(metadata, records);
   const agents = new AgentService(db, { records, metadata, users, approvals, notifications, sales, analytics }, jobs, config.ai, opts.fetchImpl, opts.awsCredentials);
   executor.launchAgent = (args) => agents.launchForRecord(args);
@@ -198,6 +203,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
     sales,
     hr,
     finance,
+    posting,
     forms,
     agents,
     integrations,
@@ -205,6 +211,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
     async close() {
       integrations.stop();
       await jobs.drain();
+      await posting.stop();
       await realtime.close();
       await db.close();
     },

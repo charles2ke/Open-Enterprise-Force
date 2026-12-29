@@ -211,6 +211,7 @@ export function standardObjects(): ObjectDef[] {
         currency('list_price', 'List Price', { required: true }),
         checkbox('active', 'Active', { defaultValue: true }),
         longtext('description', 'Description'),
+        revenueAccountField(),
       ],
     }),
     obj({
@@ -597,6 +598,17 @@ export function standardObjects(): ObjectDef[] {
     }),
   ];
 }
+
+/** The document an automatic journal entry was posted for. */
+export const postingLinks = (): FieldDef[] => [
+  lookup('invoice', 'Invoice', 'invoice'),
+  lookup('vendor_bill', 'Vendor Bill', 'vendor_bill'),
+  lookup('payment', 'Payment', 'payment'),
+  lookup('shipment', 'Shipment', 'shipment'),
+];
+
+export const revenueAccountField = (): FieldDef =>
+  lookup('revenue_account', 'Revenue Account', 'gl_account', { helpText: 'Where invoices post the revenue of this product. Empty: the default revenue account.' });
 
 /** Meeting details on activities (added in v0.2: databases seeded earlier get them from `upgradeStandardObjects`). */
 export const meetingFields = (): FieldDef[] => [
@@ -1005,6 +1017,7 @@ export function operationsObjects(): ObjectDef[] {
         picklist('status', 'Status', [['Draft', 'gray'], ['Posted', 'green']], { defaultValue: 'Draft' }),
         picklist('source', 'Source', ['Manual', 'Sales', 'Purchasing', 'Payroll', 'Adjustment'], { defaultValue: 'Manual' }),
         longtext('memo', 'Memo'),
+        ...postingLinks(),
         moneyRollup('total_debit', 'Total Debit', { childObject: 'journal_line', relationshipField: 'journal_entry', fn: 'sum', field: 'debit' }),
         moneyRollup('total_credit', 'Total Credit', { childObject: 'journal_line', relationshipField: 'journal_entry', fn: 'sum', field: 'credit' }),
         formula('difference', 'Difference', 'ROUND(BLANKVALUE(total_debit, 0) - BLANKVALUE(total_credit, 0), 2)', 'currency'),

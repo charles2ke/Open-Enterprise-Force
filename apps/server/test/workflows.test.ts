@@ -157,6 +157,26 @@ describe('sales', () => {
     expect((await s.records.get(maria, 'lead', lead.id)).fields.status).toBe('Qualified');
     expect((await s.sales.convertLead(maria, lead.id)).contact.name).toBe('Retry Lead');
   });
+
+  it('takes over a conversion interrupted by a crash and removes what it had created', async () => {
+    const lead = await s.records.create(maria, 'lead', { first_name: 'Crash', last_name: 'Lead', company: 'Crash Labs', status: 'Qualified' });
+    const orphan = await s.records.create(maria, 'account', { name: 'Crash Labs' });
+    const claim = (at: string | null) => s.db.run("INSERT INTO lead_conversion_claims (lead_id, token, claimed_at, created) VALUES (?, 'dead', ?, ?)", [lead.id, at, JSON.stringify([orphan.id])]);
+    await claim(new Date().toISOString());
+    await expect(s.sales.convertLead(maria, lead.id)).rejects.toMatchObject({ status: 409 });
+    await s.db.run('UPDATE lead_conversion_claims SET claimed_at = ? WHERE lead_id = ?', [new Date(Date.now() - 10 * 60_000).toISOString(), lead.id]);
+    const results = await Promise.allSettled([s.sales.convertLead(maria, lead.id), s.sales.convertLead(maria, lead.id)]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const accounts = await s.records.query(maria, 'account', { filters: { match: 'all', rules: [{ field: 'name', op: 'eq', value: 'Crash Labs' }] } });
+    expect(accounts.records.map((r) => r.id)).not.toContain(orphan.id);
+    expect(accounts.total).toBe(1);
+
+    // The lead was marked converted but the claim stayed: its records are kept.
+    await s.db.run("INSERT INTO lead_conversion_claims (lead_id, created) VALUES (?, ?)", [lead.id, JSON.stringify([accounts.records[0]!.id])]);
+    await expect(s.sales.convertLead(maria, lead.id)).rejects.toMatchObject({ status: 409 });
+    await s.records.get(maria, 'account', accounts.records[0]!.id);
+    expect(await s.db.get('SELECT lead_id FROM lead_conversion_claims WHERE lead_id = ?', [lead.id])).toBeUndefined();
+  });
 });
 
 describe('dashboards', () => {

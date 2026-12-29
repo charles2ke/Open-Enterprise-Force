@@ -322,6 +322,11 @@ export const dashboard = z.object({
   widgets: z.array(z.object({ reportId: id, title: z.string().max(120).optional(), size: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional() })).max(24),
 });
 
+export const postingSettings = z.object({
+  enabled: z.boolean(),
+  accounts: z.partialRecord(z.enum(['cash', 'receivable', 'inventory', 'payable', 'sales_tax', 'revenue', 'cogs', 'expense']), id.nullable()).optional(),
+  includeExisting: z.boolean().optional(),
+});
 export const convertLead = z.object({ createOpportunity: z.boolean().optional(), opportunityName: z.string().max(255).optional(), accountId: id.optional() });
 export const importCsv = z.object({ csv: z.string().min(1).max(5_000_000) });
 export const markRead = z.object({ ids: z.array(id).max(500).optional() });

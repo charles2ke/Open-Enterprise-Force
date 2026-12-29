@@ -1,9 +1,9 @@
 import type { CrmRecord, FilterGroup, RecordData, RefMap } from '@titoforce/shared';
-import type { Db } from '../db/database.ts';
+import { type Db, parseJson } from '../db/database.ts';
 import type { MetadataService } from '../platform/metadata.ts';
 import { fieldAccessOf, type Principal, systemPrincipal } from '../platform/principal.ts';
 import type { RecordService } from '../platform/records.ts';
-import { addDays, conflict, isoDate } from '../util.ts';
+import { addDays, conflict, isoDate, newId, nowIso } from '../util.ts';
 
 export interface ConvertLeadOptions {
   createOpportunity?: boolean;
@@ -31,6 +31,8 @@ export interface ForecastRow {
 }
 
 const CLOSED = /closed|won|lost/i;
+/** A conversion that has not created anything for this long was interrupted (each step takes well under a second). */
+const STALE_CLAIM_MS = 5 * 60_000;
 /** Forecasts read at most 20 pages of 500 opportunities (10,000) per window. */
 const FORECAST_MAX_PAGES = 20;
 
@@ -60,9 +62,14 @@ export class SalesService {
   /** Converts a lead into an account, contact and (optionally) opportunity, like Salesforce lead conversion. */
   async convertLead(principal: Principal, leadId: string, opts: ConvertLeadOptions = {}): Promise<ConvertLeadResult> {
     await this.records.get(principal, 'lead', leadId);
-    const claim = await this.db.run('INSERT INTO lead_conversion_claims (lead_id) VALUES (?) ON CONFLICT (lead_id) DO NOTHING', [leadId]);
-    if (!claim.changes) throw conflict('This lead is already being converted');
+    const claim = await this.claimLead(leadId);
     const created: CrmRecord[] = [];
+    /** Notes a new record on the claim in the transaction that creates it, so a crash leaves nothing unaccounted for. */
+    const track = async (tx: Db, record?: CrmRecord) => {
+      const ids = [...created, ...(record ? [record] : [])].map((r) => r.id);
+      const held = await tx.run('UPDATE lead_conversion_claims SET created = ?, claimed_at = ? WHERE lead_id = ? AND token = ?', [JSON.stringify(ids), nowIso(), leadId, claim]);
+      if (!held.changes) throw conflict('This conversion took too long and was cancelled');
+    };
     try {
       const lead = await this.records.get(principal, 'lead', leadId);
       const f = lead.fields;
@@ -93,6 +100,7 @@ export class SalesService {
             type: 'Prospect',
             owner_id: lead.ownerId,
           }, principal),
+          { afterInsert: track },
         );
         created.push(account);
       }
@@ -109,7 +117,7 @@ export class SalesService {
           lead_source: f.lead_source,
           owner_id: lead.ownerId,
         }, principal),
-        { allowDuplicates: true },
+        { allowDuplicates: true, afterInsert: track },
       );
       created.push(contact);
       let opportunity: CrmRecord | null = null;
@@ -128,9 +136,11 @@ export class SalesService {
             lead_source: f.lead_source,
             owner_id: lead.ownerId,
           }, principal),
+          { afterInsert: track },
         );
         created.push(opportunity);
       }
+      await track(this.db);
       await this.records.update(
         principal,
         'lead',
@@ -143,8 +153,47 @@ export class SalesService {
       for (const rec of created.reverse()) await this.records.delete(systemPrincipal(), rec.object, rec.id).catch(() => undefined);
       throw err;
     } finally {
-      await this.db.run('DELETE FROM lead_conversion_claims WHERE lead_id = ?', [leadId]);
+      await this.db.run('DELETE FROM lead_conversion_claims WHERE lead_id = ? AND token = ?', [leadId, claim]);
     }
+  }
+
+  /**
+   * Reserves the lead for one conversion and returns its token. A claim that has not moved for a while belongs to a
+   * server that stopped: what it created is removed first, unless the lead was converted after all.
+   */
+  private async claimLead(leadId: string): Promise<string> {
+    const token = newId('cnv');
+    const claimed = await this.db.run('INSERT INTO lead_conversion_claims (lead_id, token, claimed_at) VALUES (?, ?, ?) ON CONFLICT (lead_id) DO NOTHING', [leadId, token, nowIso()]);
+    if (claimed.changes) return token;
+    const stale = await this.db.get<{ token: string | null; created: unknown }>('SELECT token, created FROM lead_conversion_claims WHERE lead_id = ? AND (claimed_at IS NULL OR claimed_at < ?)', [
+      leadId,
+      new Date(Date.now() - STALE_CLAIM_MS).toISOString(),
+    ]);
+    // Only one caller takes over, and a conversion that is alive after all finds its token gone and undoes itself.
+    const taken =
+      stale &&
+      (await this.db.run(`UPDATE lead_conversion_claims SET token = ?, claimed_at = ? WHERE lead_id = ? AND ${stale.token === null ? 'token IS NULL' : 'token = ?'}`, [
+        token,
+        nowIso(),
+        leadId,
+        ...(stale.token === null ? [] : [stale.token]),
+      ]));
+    if (!stale || !taken?.changes) throw conflict('This lead is already being converted');
+    try {
+      const lead = await this.records.getRaw(leadId);
+      if (String(lead?.fields.status ?? '').toLowerCase() !== 'converted') {
+        for (const id of parseJson<string[]>(stale.created, []).reverse()) {
+          const record = await this.records.getRaw(id);
+          if (record) await this.records.delete(systemPrincipal(), record.object, record.id);
+        }
+      }
+      await this.db.run('UPDATE lead_conversion_claims SET created = NULL WHERE lead_id = ? AND token = ?', [leadId, token]);
+    } catch (err) {
+      // Keep the list of records to remove, for the next attempt.
+      await this.db.run('UPDATE lead_conversion_claims SET claimed_at = NULL WHERE lead_id = ? AND token = ?', [leadId, token]);
+      throw err;
+    }
+    return token;
   }
 
   /** Pipeline forecast grouped by close month or owner, from the opportunities the principal can read. */
