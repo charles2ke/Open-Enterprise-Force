@@ -98,6 +98,12 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : nul
 const today = () => isoDate(new Date());
 const later = (a: string, b: string) => (a > b ? a : b);
 
+/** Compares field by field: PostgreSQL returns the keys of stored JSON in another order. */
+function sameEntry(a: Entry | null, b: Entry | null): boolean {
+  const key = (e: Entry | null) => e && JSON.stringify([e.date, e.source, e.lines.map((l) => [l.account, l.amount, l.text])]);
+  return key(a) === key(b);
+}
+
 /** Adds up the lines of each account; accounts that net to zero are left out. */
 function combine(lines: Line[]): Line[] {
   const out = new Map<string, Line>();
@@ -380,7 +386,7 @@ export class PostingService {
     }
     const entry = issued ? await this.entryFor(tx, records, doc, settings) : null;
     const current = state?.entry ?? null;
-    if (JSON.stringify(entry) === JSON.stringify(current)) return;
+    if (sameEntry(entry, current)) return;
 
     const name = doc?.name ?? state?.name ?? 'Document';
     const ownerId = doc?.ownerId ?? state?.ownerId ?? null;

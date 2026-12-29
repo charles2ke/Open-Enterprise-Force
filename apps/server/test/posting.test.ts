@@ -78,7 +78,7 @@ describe('general ledger posting', () => {
     expect(posted.entries.map((e) => [e.name, e.fields.entry_date, e.fields.invoice])).toEqual([['INV-P1', '2025-03-01', inv.id]]);
 
     // Unrelated edits and repeated runs post nothing.
-    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Overdue' });
+    await s.records.update(benjamin, 'invoice', inv.id, { payment_terms: 'Net 60' });
     await s.db.run("INSERT INTO posting_queue (record_id, object_api_name, token, created_at) VALUES (?, 'invoice', 'again', ?)", [inv.id, new Date().toISOString()]);
     await Promise.all([s.posting.drain(), s.posting.drain(), s.posting.drain()]);
     expect((await ledger(inv.id)).entries).toHaveLength(1);
