@@ -351,4 +351,113 @@ describe('deploying from a sandbox', () => {
     expect(res.json().error.message).toBe(`Object "Opportunity": Formula Opportunity Next Step Copy is calculated from Next Step, which the ${rep.name} role cannot see; hide it as well`);
     expect(production.metadata.require('opportunity').fields.map((f) => f.apiName)).not.toContain('next_step_copy');
   });
+
+  describe('deletions and undo', () => {
+    type Ref = { type: DeployComponent['type']; id: string };
+    const ok = async (res: Promise<LightMyRequestResponse>) => {
+      const r = await res;
+      expect(r.statusCode, r.body).toBeLessThan(300);
+      return r.json();
+    };
+    const run = (components: Ref[], deletions: Ref[]) => call('admin', 'POST', `/api/sandboxes/${sandboxId}/deploy`, { components, deletions });
+    const undo = (id: string, who = 'admin') => call(who, 'POST', `/api/deployments/${id}/undo`);
+    const history = async (): Promise<DeploymentRecord[]> => (await call('admin', 'GET', '/api/deployments')).json();
+    /** Production's configuration as stored, without timestamps. */
+    const configuration = async () => {
+      const out: Record<string, unknown[]> = {};
+      const order: Record<string, string> = { objects: 'api_name', fields: 'object_api_name, api_name', translations: 'locale, key' };
+      for (const table of ['objects', 'fields', 'page_layouts', 'translations', 'apps', 'automations', 'reports', 'dashboards', 'joined_tables', 'agents', 'roles', 'sharing_rules', 'list_views']) {
+        const rows = await production.db.all<Record<string, unknown>>(`SELECT * FROM ${table} ORDER BY ${order[table] ?? 'id'}`);
+        out[table] = rows.map(({ updated_at: _u, sort_order: _s, ...r }) => {
+          for (const k of ['definition', 'permissions']) {
+            if (!(k in r)) continue;
+            const { updatedAt: _ua, createdAt: _ca, sortOrder: _so, ...def } = parseJson<Record<string, unknown>>(r[k], {});
+            r[k] = def;
+          }
+          return r;
+        });
+      }
+      return out;
+    };
+
+    it('deletes selected components only production has, and puts them back when undone', async () => {
+      await ok(call('admin', 'POST', '/api/objects', { label: 'Old Thing', pluralLabel: 'Old Things' }));
+      const automation = await ok(
+        call('admin', 'POST', '/api/automations', { name: 'Old automation', object: 'old_thing', trigger: { type: 'created' }, conditions: null, actions: [{ type: 'update_record', fields: { name: 'x' } }], active: true }),
+      );
+      await ok(call('admin', 'POST', '/api/views', { object: 'old_thing', name: 'My old things', shared: true, columns: ['name'], filters: null, sort: null, type: 'list' }));
+      const listed = await compare();
+      expect(find(listed, 'object', 'old_thing')!.status).toBe('production_only');
+      expect(find(listed, 'field', 'account.legacy_code')).toMatchObject({ status: 'production_only', label: 'Legacy Code', objectLabel: 'Account' });
+      const before = await configuration();
+
+      const res = await run([], [{ type: 'object', id: 'old_thing' }, { type: 'field', id: 'account.legacy_code' }, { type: 'automation', id: productionAutomation }]);
+      expect(res.statusCode, res.body).toBe(201);
+      const { deployment } = res.json() as { deployment: DeploymentRecord };
+      expect(deployment.components.map((c) => [c.type, c.action])).toEqual([['automation', 'delete'], ['field', 'delete'], ['object', 'delete']]);
+      expect(production.metadata.get('old_thing')).toBeUndefined();
+      expect(production.metadata.require('account').fields.map((f) => f.apiName)).not.toContain('legacy_code');
+      expect(await production.db.all('SELECT id FROM automations WHERE id IN (?, ?)', [automation.id, productionAutomation])).toEqual([]);
+
+      expect((await undo(deployment.id, 'maria')).statusCode).toBe(403);
+      const undone = await undo(deployment.id);
+      expect(undone.statusCode, undone.body).toBe(201);
+      expect(await configuration()).toEqual(before);
+      const [last, original] = await history();
+      expect(last).toMatchObject({ status: 'succeeded', undoOf: deployment.id, canUndo: false });
+      expect(last!.components).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'object', id: 'old_thing', action: 'restore' }), expect.objectContaining({ id: automation.id, action: 'restore' })]));
+      expect(original).toMatchObject({ id: deployment.id, canUndo: false, undoneBy: 'Alex Morgan' });
+      expect((await undo(deployment.id)).statusCode).toBe(409);
+    });
+
+    it('undoes additions and changes together', async () => {
+      await ok(call('sandbox', 'POST', '/api/objects', { label: 'Tour', pluralLabel: 'Tours' }));
+      await ok(call('sandbox', 'POST', '/api/objects/contact/fields', { label: 'Shoe Size', type: 'number' }));
+      await ok(call('sandbox', 'PATCH', '/api/objects/contact', { pluralLabel: 'People' }));
+      const tours = await ok(call('sandbox', 'POST', '/api/reports', { name: 'Tours', object: 'tour', groupBy: { field: 'owner_id' }, metric: { fn: 'count' }, chart: 'bar' }));
+      await ok(call('sandbox', 'PUT', '/api/translations/es', { entries: [{ key: 'object.contact.label', value: 'Persona' }] }));
+      const before = await configuration();
+      const { deployment } = await ok(run([{ type: 'object', id: 'tour' }, { type: 'object', id: 'contact' }, { type: 'report', id: tours.id }, { type: 'translation', id: 'es' }], []));
+      expect(production.metadata.require('contact').pluralLabel).toBe('People');
+      await ok(undo(deployment.id));
+      expect(await configuration()).toEqual(before);
+      expect(production.metadata.get('tour')).toBeUndefined();
+    });
+
+    it('never loses data: refuses to delete or undo what holds records or values', async () => {
+      const { deployment } = await ok(run([{ type: 'object', id: 'tour' }, { type: 'object', id: 'contact' }], []));
+      const tour = await ok(call('admin', 'POST', '/api/records/tour', { fields: { name: 'Factory' } }));
+      const refused = await undo(deployment.id);
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json().error.message).toBe('Object "Tour": Tour has 1 record; delete them or the object in Setup first');
+      await ok(call('admin', 'DELETE', `/api/records/tour/${tour.record.id}`));
+      const contact = (await production.db.get<{ id: string }>("SELECT id FROM records WHERE object_api_name = 'contact' LIMIT 1"))!;
+      await ok(call('admin', 'PATCH', `/api/records/contact/${contact.id}`, { fields: { shoe_size: 42 } }));
+      expect((await undo(deployment.id)).json().error.message).toBe('Object "Contact": 1 Contact record has a value in Shoe Size; clear the values or delete the field in Setup first');
+      expect((await history())[0]).toMatchObject({ status: 'failed', undoOf: deployment.id });
+      await ok(call('admin', 'PATCH', `/api/records/contact/${contact.id}`, { fields: { shoe_size: null } }));
+      await ok(undo(deployment.id));
+
+      const account = (await production.db.get<{ id: string }>("SELECT id FROM records WHERE object_api_name = 'account' LIMIT 1"))!;
+      await ok(call('admin', 'PATCH', `/api/records/account/${account.id}`, { fields: { legacy_code: 'A1' } }));
+      expect((await run([], [{ type: 'field', id: 'account.legacy_code' }])).json().error.message).toContain('1 Account record has a value in Legacy Code');
+      await ok(call('admin', 'PATCH', `/api/records/account/${account.id}`, { fields: { legacy_code: null } }));
+    });
+
+    it('refuses deletions that break other components, and undoing what changed since', async () => {
+      const report = await ok(call('admin', 'POST', '/api/reports', { name: 'By code', object: 'account', groupBy: { field: 'legacy_code' }, metric: { fn: 'count' }, chart: 'bar' }));
+      const before = await configuration();
+      const broken = await run([], [{ type: 'field', id: 'account.legacy_code' }]);
+      expect(broken.statusCode).toBe(400);
+      expect(broken.json().error.message).toMatch(/^Report "By code": /);
+      expect(await configuration()).toEqual(before);
+      // Together with the report it works.
+      const { deployment } = await ok(run([], [{ type: 'field', id: 'account.legacy_code' }, { type: 'report', id: report.id }]));
+      await ok(call('admin', 'PATCH', '/api/objects/account', { description: 'Edited later' }));
+      expect((await undo(deployment.id)).json().error.message).toBe('Object "Account" was changed after this deployment, so it can no longer be undone');
+
+      expect((await run([], [{ type: 'object', id: 'contact' }])).json().error.message).toMatch(/is not a component that only production has/);
+      expect((await run([], [])).statusCode).toBe(400);
+    });
+  });
 });

@@ -1398,6 +1398,8 @@ export interface PublicConfig {
 
 export type DeployComponentType =
   | 'object'
+  /** A custom field only production has (id `object.field`). Other fields are deployed with their object. */
+  | 'field'
   | 'layout'
   | 'translation'
   | 'app'
@@ -1420,7 +1422,7 @@ export interface DeployComponent {
   /** The object a layout, automation, approval process or report belongs to. */
   object: string | null;
   objectLabel: string | null;
-  /** Only new and changed components can be deployed; deployments never delete anything in production. */
+  /** New and changed components can be deployed; production-only ones are kept unless selected for deletion. */
   status: DeployComponentStatus;
   /** Objects: fields; translations: labels. Production-only items are kept when deploying. */
   items?: { added: number; changed: number; productionOnly: number };
@@ -1438,10 +1440,16 @@ export interface DeploymentRecord {
   sourceName: string;
   targetId: string;
   deployedBy: string;
-  components: { type: DeployComponentType; id: string; label: string }[];
+  /** `action` is missing on deployments made before components could be deleted, which only deployed. */
+  components: { type: DeployComponentType; id: string; label: string; action?: 'deploy' | 'delete' | 'restore' }[];
   status: 'succeeded' | 'failed';
   error: string | null;
   createdAt: string;
+  canUndo: boolean;
+  undoneBy: string | null;
+  undoneAt: string | null;
+  /** The deployment this one undid. */
+  undoOf: string | null;
 }
 
 // ---------- Page layouts ----------

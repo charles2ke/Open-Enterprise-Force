@@ -57,17 +57,20 @@ export const operatorCreateOrganization = z.object({
   sampleLogins: z.boolean().optional(),
 });
 export const createSandbox = z.object({ name: z.string().min(1).max(20), type: z.enum(['developer', 'full']) });
-export const deploy = z.object({
-  components: z
-    .array(
-      z.object({
-        type: z.enum(['object', 'layout', 'translation', 'app', 'automation', 'approval_process', 'agent', 'report', 'dashboard', 'joined_table', 'role', 'sharing_rule']),
-        id: z.string().min(1).max(200),
-      }),
-    )
-    .min(1)
-    .max(1000),
-});
+const deployTypes = ['object', 'layout', 'translation', 'app', 'automation', 'approval_process', 'agent', 'report', 'dashboard', 'joined_table', 'role', 'sharing_rule'] as const;
+export const deploy = z
+  .object({
+    components: z
+      .array(z.object({ type: z.enum(deployTypes), id: z.string().min(1).max(200) }))
+      .max(1000)
+      .default([]),
+    /** Components only production has, to delete from it. Fields are named `object.field`. */
+    deletions: z
+      .array(z.object({ type: z.enum([...deployTypes, 'field']), id: z.string().min(1).max(200) }))
+      .max(1000)
+      .default([]),
+  })
+  .refine((v) => v.components.length + v.deletions.length > 0, 'Select at least one component');
 export const changePassword = z.object({ current: z.string().min(1).max(200), next: z.string().min(8).max(200) });
 
 export const listView = z.object({

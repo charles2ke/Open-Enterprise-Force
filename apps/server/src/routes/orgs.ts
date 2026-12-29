@@ -3,9 +3,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { assertSetup } from '../platform/principal.ts';
 import type { Services } from '../services.ts';
 import type { Tenant } from '../tenancy/control.ts';
-import { applyDeployment, compareConfiguration, planDeployment } from '../tenancy/deploy.ts';
+import { applyDeployment, compareConfiguration, type DeploymentOutcome, planDeployment, undoDeployment } from '../tenancy/deploy.ts';
 import { MAX_SANDBOXES, type Platform } from '../tenancy/platform.ts';
-import { AppError, badRequest, newId, notFound, nowIso } from '../util.ts';
+import { AppError, badRequest, conflict, newId, notFound, nowIso } from '../util.ts';
 import { auth, params, parse, principalOf, tenantOf } from './http.ts';
 import * as schemas from './schemas.ts';
 
@@ -36,6 +36,17 @@ export function orgRoutes(app: FastifyInstance, s: Services, platform: Platform)
     }
     return sandboxes.map((t) => platform.sandboxInfo(t, t.createdBy ? (names.get(t.createdBy) ?? null) : null));
   }
+
+  const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 1000);
+  const newRecord = (req: FastifyRequest) => ({
+    id: newId('dpl'),
+    targetId: tenantOf(req).id,
+    deployedBy: auth(req).user.name,
+    createdAt: nowIso(),
+    canUndo: false,
+    undoneBy: null,
+    undoneAt: null,
+  });
 
   app.get('/api/sandboxes', async (req): Promise<SandboxList> => {
     assertSetup(principalOf(req));
@@ -73,28 +84,49 @@ export function orgRoutes(app: FastifyInstance, s: Services, platform: Platform)
     return compareConfiguration(await platform.servicesFor(sandbox), s);
   });
 
-  /** Copies the selected components from the sandbox into production, all or nothing. */
+  /** Copies the selected components from the sandbox into production and deletes the ones selected for deletion, all or nothing. */
   app.post('/api/sandboxes/:id/deploy', async (req, reply): Promise<DeployResult> => {
     const sandbox = await sandboxOf(req);
     platform.assertAvailable(sandbox);
     const body = parse(schemas.deploy, req.body);
     const source = await platform.servicesFor(sandbox);
-    const plan = await planDeployment(source, body.components);
+    const plan = await planDeployment(source, s, body.components, body.deletions);
     const user = auth(req).user;
-    const base = { id: newId('dpl'), sourceId: sandbox.id, sourceName: sandbox.name, targetId: tenantOf(req).id, deployedBy: user.name, createdAt: nowIso() };
-    let deployment: DeploymentRecord;
+    const base = { ...newRecord(req), sourceId: sandbox.id, sourceName: sandbox.name, undoOf: null };
+    let outcome: DeploymentOutcome;
     try {
-      deployment = { ...base, components: await applyDeployment(s, plan, user.id), status: 'succeeded', error: null };
+      outcome = await applyDeployment(s, plan, user.id);
     } catch (err) {
       if (!(err instanceof AppError && err.code === 'nothing_to_deploy')) {
-        const error = (err instanceof Error ? err.message : String(err)).slice(0, 1000);
-        await platform.recordDeployment({ ...base, components: plan.components, status: 'failed', error }).catch(() => {});
+        await platform.recordDeployment({ ...base, components: plan.components, status: 'failed', error: messageOf(err) }).catch(() => {});
       }
       throw err;
     }
-    await platform.recordDeployment(deployment);
+    const deployment: DeploymentRecord = { ...base, components: outcome.components, status: 'succeeded', error: null, canUndo: true };
+    await platform.recordDeployment(deployment, outcome.undo);
     reply.code(201);
     return { deployment, components: await compareConfiguration(source, s) };
+  });
+
+  /** Puts production back as it was before a deployment, recorded as an action of its own. */
+  app.post('/api/deployments/:id/undo', { config: { rateLimit: { max: 20, timeWindow: 60_000 } } }, async (req, reply): Promise<DeploymentRecord> => {
+    const tenant = production(req);
+    const found = await platform.deploymentTo(tenant, params(req).id!);
+    if (!found) throw notFound('Deployment not found');
+    const { deployment: original, undo } = found;
+    if (original.undoneAt) throw conflict('This deployment was already undone');
+    if (!undo) throw badRequest('This deployment cannot be undone');
+    const base = { ...newRecord(req), sourceId: original.sourceId, sourceName: original.sourceName, undoOf: original.id };
+    let record: DeploymentRecord;
+    try {
+      record = { ...base, components: await undoDeployment(s, undo, auth(req).user.id), status: 'succeeded', error: null };
+    } catch (err) {
+      await platform.recordDeployment({ ...base, components: original.components, status: 'failed', error: messageOf(err) }).catch(() => {});
+      throw err;
+    }
+    await platform.recordDeployment(record);
+    reply.code(201);
+    return record;
   });
 
   app.get('/api/deployments', async (req) => {

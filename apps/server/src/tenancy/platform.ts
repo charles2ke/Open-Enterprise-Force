@@ -1,14 +1,15 @@
 import { randomInt } from 'node:crypto';
 import type { DeploymentRecord, OrganizationInfo, SandboxInfo, SandboxType } from '@titoforce/shared';
 import type { Config } from '../config.ts';
-import { type Db, openDatabase } from '../db/database.ts';
+import { type Db, openDatabase, parseJson } from '../db/database.ts';
 import { migrate } from '../db/schema.ts';
 import { deleteOrganizationFiles } from '../integrations/attachments.ts';
 import { type SeedOptions, type SeedResult, seedIfNeeded, upgradeStandardObjects } from '../seed/index.ts';
 import { createServices, type ServiceOptions, type Services } from '../services.ts';
 import { AppError, badRequest, conflict, nowIso } from '../util.ts';
 import { tenantServices } from './context.ts';
-import { insertDeployment, insertTenant, listDeployments, migrateControl, type Tenant, type TenantRow, toTenant, updateTenant } from './control.ts';
+import type { UndoState } from './deploy.ts';
+import { getDeployment, insertDeployment, insertTenant, listDeployments, migrateControl, type Tenant, type TenantRow, toTenant, updateTenant } from './control.ts';
 import { copyOrganization } from './copy.ts';
 import { DEFAULT_TENANT_ID, dropDatabase, ensureDatabase, isMemoryUrl, tenantDatabaseUrl } from './locator.ts';
 import { OperatorStore } from './operators.ts';
@@ -445,8 +446,13 @@ export class Platform {
 
   // ---------- Deployments ----------
 
-  async recordDeployment(d: DeploymentRecord): Promise<void> {
-    await insertDeployment(this.requireControl(), d);
+  async recordDeployment(d: DeploymentRecord, undo?: UndoState): Promise<void> {
+    await this.requireControl().transaction((tx) => insertDeployment(tx, d, undo ? JSON.stringify(undo) : null));
+  }
+
+  async deploymentTo(target: Tenant, id: string): Promise<{ deployment: DeploymentRecord; undo: UndoState | null } | null> {
+    const found = await getDeployment(this.requireControl(), target.id, id);
+    return found && { deployment: found.deployment, undo: found.undoState ? parseJson<UndoState | null>(found.undoState, null) : null };
   }
 
   /** The latest deployments into an organization, newest first. */

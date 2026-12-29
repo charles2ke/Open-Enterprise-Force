@@ -88,12 +88,15 @@ export default {
     back: 'Sandboxes',
     /** Page title. {name}: sandbox name. */
     title: 'Deploy from {name}',
-    subtitle: 'Choose the changes to copy into production. Deployments add and update configuration; they never delete anything in production.',
+    subtitle: 'Choose the changes to copy into production, and the components to delete because the sandbox no longer has them. Nothing is deleted unless you select it.',
     notReady: 'The sandbox is not ready yet. Try again when it has finished copying.',
     showUnchanged: 'Show unchanged',
     selectAll: 'Select all changes',
     /** Accessible name of a row checkbox. {name}: component name. */
     select: 'Select {name}',
+    /** Accessible name of the checkbox of a component only production has. */
+    selectDelete: 'Select {name} for deletion',
+    willDelete: 'Will be deleted',
     noChanges: {
       title: 'Nothing to deploy',
       message: 'The sandbox has the same configuration as production.',
@@ -107,6 +110,7 @@ export default {
     /** Kinds of configuration that can be deployed. */
     types: {
       object: 'Object',
+      field: 'Field',
       layout: 'Page layout',
       translation: 'Translations',
       app: 'App',
@@ -142,10 +146,10 @@ export default {
     submit: 'Deploy to production',
     confirm: {
       title: 'Deploy to production?',
-      message: plural({
-        one: '{count} component is copied into production and takes effect for everyone at once. Deployments cannot be undone, but you can deploy again.',
-        other: '{count} components are copied into production and take effect for everyone at once. Deployments cannot be undone, but you can deploy again.',
-      }),
+      message: plural({ one: '{count} component is copied into production and takes effect for everyone at once.', other: '{count} components are copied into production and take effect for everyone at once.' }),
+      /** {names}: the deleted components, separated by commas. */
+      deletions: plural({ one: '{count} component is deleted from production: {names}.', other: '{count} components are deleted from production: {names}.' }),
+      undo: 'You can undo the deployment from the deployment history until one of its components changes again.',
       confirm: 'Deploy',
     },
     done: plural({ one: 'Deployed {count} component to production', other: 'Deployed {count} components to production' }),
@@ -164,5 +168,14 @@ export default {
     componentCount: plural({ one: '{count} component', other: '{count} components' }),
     succeeded: 'Deployed',
     failed: 'Failed',
+    /** What happened to a component, shown in parentheses after its name. */
+    actions: { delete: 'deleted', restore: 'restored' },
+    undo: 'Undo',
+    undoDone: 'Deployment undone',
+    undoneBy: 'Undone by {name}',
+    undoConfirm: {
+      title: 'Undo this deployment?',
+      message: 'What it added is deleted, and what it changed or deleted is put back as it was before. This takes effect for everyone at once.',
+    },
   },
 };
