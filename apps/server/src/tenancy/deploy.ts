@@ -9,7 +9,7 @@ import { cleanFieldPermissions, fieldSecurityProblems, firstNewProblem } from '.
 import type { LayoutRow } from '../platform/layouts.ts';
 import { systemPrincipal } from '../platform/principal.ts';
 import { isComputedField, RECALC_FIELD_KEYS, RECALC_OBJECT_KEYS } from '../platform/metadata.ts';
-import { checkRole } from '../platform/users.ts';
+import { checkRole, type FieldRestrictions } from '../platform/users.ts';
 import { buildServices, type Services } from '../services.ts';
 import { AppError, badRequest, conflict, notFound, nowIso } from '../util.ts';
 import { toParam } from './copy.ts';
@@ -384,8 +384,6 @@ async function checkFieldSecurity(staged: Services, objectsBefore: ObjectDef[], 
   }
 }
 
-const deploying = new WeakSet<Db>();
-
 const differs = <T extends object>(a: T, b: T, keys: readonly (keyof T)[]) => keys.some((k) => canonical(a[k]) !== canonical(b[k]));
 
 /** Whether production's records must be recalculated, as Setup does when the same settings change. */
@@ -563,13 +561,13 @@ async function assertNothingBroken(s: Services, before: Awaited<ReturnType<typeo
 }
 
 /** Makes the committed configuration live, and brings the records up to date with it. */
-async function publish(production: Services, components: ComponentRef[], before: Map<string, ObjectDef>): Promise<void> {
+async function publish(production: Services, components: ComponentRef[], before: Map<string, ObjectDef>, restrictions: FieldRestrictions): Promise<void> {
   await production.metadata.load();
   production.automations.invalidate();
   production.translations.invalidate();
   production.graphql.invalidate();
   // Deployed roles may hide other fields than before, which search must leave out.
-  for (const object of await production.users.refreshFieldRestrictions()) await production.records.reindexSearch(object);
+  for (const object of await production.users.refreshFieldRestrictions(restrictions)) await production.records.reindexSearch(object);
   // Outside the deployment's transaction: recalculating uses transactions of its own.
   await recalculate(production, components, before);
   for (const [object, old] of before) {
@@ -583,15 +581,14 @@ async function publish(production: Services, components: ComponentRef[], before:
   }
 }
 
-/** Only one deployment or undo at a time per organization. */
-async function exclusively<T>(db: Db, fn: () => Promise<T>): Promise<T> {
-  if (deploying.has(db)) throw conflict('Another deployment to this organization is running; try again when it is done');
-  deploying.add(db);
-  try {
-    return await fn();
-  } finally {
-    deploying.delete(db);
-  }
+/** Only one deployment or undo at a time per organization, on any server process. */
+async function exclusively<T>(production: Services, fn: () => Promise<T>): Promise<T> {
+  let result: { value: T } | null = null;
+  await production.bus.exclusively('deploy', async () => {
+    result = { value: await fn() };
+  });
+  if (!result) throw conflict('Another deployment to this organization is running; try again when it is done');
+  return (result as { value: T }).value;
 }
 
 /**
@@ -602,8 +599,9 @@ async function exclusively<T>(db: Db, fn: () => Promise<T>): Promise<T> {
  */
 export async function applyDeployment(production: Services, plan: DeploymentPlan, deployerId: string): Promise<DeploymentOutcome> {
   const db = production.db;
-  return exclusively(db, async () => {
+  return exclusively(production, async () => {
     const before = new Map(production.metadata.list().map((o) => [o.apiName, o]));
+    const restrictions = production.users.fieldRestrictions;
     const outcome = await db.transaction(async (tx) => {
       const target = await snapshot(tx);
       const views = await tx.all<Row>('SELECT * FROM list_views ORDER BY id');
@@ -693,7 +691,7 @@ export async function applyDeployment(production: Services, plan: DeploymentPlan
         undo: changesBetween(target, result, views),
       };
     });
-    await publish(production, outcome.undo, before);
+    await publish(production, outcome.undo, before, restrictions);
     return outcome;
   });
 }
@@ -729,8 +727,9 @@ async function restoreObject(s: Services, c: ComponentChange): Promise<void> {
  */
 export async function undoDeployment(production: Services, state: UndoState, userId: string): Promise<DeploymentRecord['components']> {
   const db = production.db;
-  return exclusively(db, async () => {
+  return exclusively(production, async () => {
     const before = new Map(production.metadata.list().map((o) => [o.apiName, o]));
+    const restrictions = production.users.fieldRestrictions;
     const components = await db.transaction(async (tx) => {
       const current = await snapshot(tx);
       for (const c of state) {
@@ -789,7 +788,7 @@ export async function undoDeployment(production: Services, state: UndoState, use
         return { ...describe(c), action: gone ? ('delete' as const) : ('restore' as const) };
       });
     });
-    await publish(production, state, before);
+    await publish(production, state, before, restrictions);
     return components;
   });
 }

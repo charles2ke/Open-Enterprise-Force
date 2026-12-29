@@ -36,6 +36,9 @@ type ObjectInput = Omit<ObjectDef, 'fields' | 'createdAt' | 'updatedAt'>;
 export class MetadataService {
   private db: Db;
   private cache = new Map<string, ObjectDef>();
+  /** The latest load that started, and the latest one whose result is in the cache. */
+  private started = 0;
+  private loaded = 0;
   /** Checks the definition an object or field change would produce, before it is saved (set in services.ts). */
   validateChange: ((next: ObjectDef) => Promise<void>) | null = null;
   /** Called whenever the object definitions were (re)loaded after a change. */
@@ -45,13 +48,24 @@ export class MetadataService {
     this.db = db;
   }
 
+  /** Loads the definitions after a change. */
   async load(): Promise<void> {
+    await this.reload();
+    this.onChange?.();
+  }
+
+  /** Loads the definitions without announcing a change. */
+  async reload(): Promise<void> {
+    const run = ++this.started;
     const objects = await this.db.all<{ api_name: string; definition: string; is_custom: number; created_at: string; updated_at: string }>(
       'SELECT * FROM objects',
     );
     const fields = await this.db.all<{ object_api_name: string; definition: string; sort_order: number }>(
       'SELECT * FROM fields ORDER BY object_api_name, sort_order',
     );
+    // A load that started later has already stored a newer state.
+    if (run < this.loaded) return;
+    this.loaded = run;
     this.cache.clear();
     for (const o of objects) {
       const def = parseJson<ObjectInput>(o.definition, {} as ObjectInput);
@@ -64,7 +78,6 @@ export class MetadataService {
         fields: fields.filter((f) => f.object_api_name === o.api_name).map((f) => parseJson<FieldDef>(f.definition, {} as FieldDef)),
       });
     }
-    this.onChange?.();
   }
 
   list(): ObjectDef[] {

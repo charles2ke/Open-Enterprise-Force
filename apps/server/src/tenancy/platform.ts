@@ -5,7 +5,7 @@ import { type Db, openDatabase, parseJson } from '../db/database.ts';
 import { migrate } from '../db/schema.ts';
 import { deleteOrganizationFiles } from '../integrations/attachments.ts';
 import { type SeedOptions, type SeedResult, seedIfNeeded, upgradeStandardObjects } from '../seed/index.ts';
-import { createServices, type ServiceOptions, type Services } from '../services.ts';
+import { createServices, interruptedBefore, type ServiceOptions, type Services } from '../services.ts';
 import { AppError, badRequest, conflict, nowIso } from '../util.ts';
 import { tenantServices } from './context.ts';
 import type { UndoState } from './deploy.ts';
@@ -104,13 +104,16 @@ export class Platform {
         });
       }
       // Work interrupted by a restart: a refresh keeps its old (intact) database; a new sandbox has none.
-      await defaults.db.run(`UPDATE platform_tenants SET status = 'active', error = ?, updated_at = ? WHERE status = 'refreshing'`, [
+      const before = interruptedBefore(defaults.bus.startedAlone);
+      await defaults.db.run(`UPDATE platform_tenants SET status = 'active', error = ?, updated_at = ? WHERE status = 'refreshing' AND updated_at <= ?`, [
         'The last refresh was interrupted by a server restart',
         now,
+        before,
       ]);
-      await defaults.db.run(`UPDATE platform_tenants SET status = 'failed', error = ?, updated_at = ? WHERE status = 'provisioning'`, [
+      await defaults.db.run(`UPDATE platform_tenants SET status = 'failed', error = ?, updated_at = ? WHERE status = 'provisioning' AND updated_at <= ?`, [
         'Provisioning was interrupted by a server restart; refresh the sandbox to try again',
         now,
+        before,
       ]);
       await p.reload(true);
     } catch (err) {

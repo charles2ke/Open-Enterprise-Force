@@ -17,6 +17,7 @@ import { OperationsSync } from './modules/operations.ts';
 import { PostingService } from './modules/posting.ts';
 import { SalesService } from './modules/sales.ts';
 import { ChallengeStore } from './platform/challenges.ts';
+import { MessageBus } from './platform/bus.ts';
 import { EventBus, JobQueue } from './platform/events.ts';
 import { assertObjectChangeAllowed } from './platform/field-security.ts';
 import { GraphqlService } from './platform/graphql.ts';
@@ -70,6 +71,10 @@ export interface Services {
   agents: AgentService;
   integrations: IntegrationService;
   realtime: RealtimeHub;
+  /** Connects the server processes of the organization. */
+  bus: MessageBus;
+  /** Loads configuration changed by another process. */
+  reloadConfiguration(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -90,12 +95,40 @@ export interface ServiceOptions {
   poolSize?: number;
 }
 
+/** Work another process may be doing counts as interrupted after this time. */
+const INTERRUPTED_AFTER_MS = 3600_000;
+
+/** Work marked as running since before this time was interrupted; `alone`: no other process was running. */
+export const interruptedBefore = (alone: boolean): string => new Date(Date.now() - (alone ? 0 : INTERRUPTED_AFTER_MS)).toISOString();
+
 export async function createServices(config: Config, opts: ServiceOptions = {}): Promise<Services> {
   const db = opts.db ?? openDatabase(config.databaseUrl, { poolSize: opts.poolSize });
   await migrate(db);
   await upgradePaymentAutomations(db);
   const s = await buildServices(config, db, opts);
-  await s.agents.recoverInterrupted();
+  try {
+    await s.bus.start(
+      {
+        onMessage: (from, msg) => {
+          if (msg.kind === 'config') void s.reloadConfiguration();
+          else s.realtime.receive(from, msg);
+        },
+        onResync: () => {
+          void s.reloadConfiguration();
+          s.realtime.resync();
+        },
+      },
+      (alone) => s.agents.recoverInterrupted(interruptedBefore(alone)),
+    );
+    if (s.bus.shared) {
+      // Another process may have changed the configuration since it was loaded above.
+      await s.reloadConfiguration();
+      s.realtime.join();
+    }
+  } catch (err) {
+    await s.close().catch(() => {});
+    throw err;
+  }
   await s.integrations.init();
   await s.posting.start();
   return s;
@@ -109,6 +142,8 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   const events = new EventBus();
   const jobs = new JobQueue(opts.jobConcurrency ?? 2);
   const realtime = new RealtimeHub();
+  const bus = new MessageBus(db);
+  realtime.publish = (msg) => bus.publish(msg);
   const metadata = new MetadataService(db);
   await metadata.load();
   const secrets = new SecretBox(config.secretKey);
@@ -141,19 +176,50 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   const analytics = new AnalyticsService(db, metadata, records);
   const joinedTables = new JoinedTableService(db, metadata, records);
   const graphql = new GraphqlService(db, metadata, records, joinedTables);
-  joinedTables.onChange = () => graphql.invalidate();
   const views = new ListViewService(db, metadata);
   const apps = new AppService(db, metadata);
   const layouts = new LayoutService(db, metadata, users);
   const translations = new TranslationService(db, metadata, apps, layouts);
-  metadata.onChange = () => {
+  /** Forgets what is derived from the configuration, and has clients load it again. */
+  const configurationChanged = () => {
     translations.invalidate();
     graphql.invalidate();
     realtime.metadataChanged();
   };
-  apps.onChange = () => realtime.metadataChanged();
-  layouts.onChange = () => realtime.metadataChanged();
-  translations.onChange = () => realtime.metadataChanged();
+  const configurationSaved = () => {
+    configurationChanged();
+    bus.publish({ kind: 'config' });
+  };
+  metadata.onChange = configurationSaved;
+  apps.onChange = configurationSaved;
+  layouts.onChange = configurationSaved;
+  translations.onChange = configurationSaved;
+  joinedTables.onChange = () => {
+    graphql.invalidate();
+    bus.publish({ kind: 'config' });
+  };
+  automations.onChange = () => bus.publish({ kind: 'config' });
+  users.onRolesChanged = () => bus.publish({ kind: 'config' });
+  let reloading: Promise<void> | null = null;
+  let reloadAgain = false;
+  const reloadConfiguration = (): Promise<void> => {
+    reloadAgain = !!reloading;
+    reloading ??= (async () => {
+      do {
+        reloadAgain = false;
+        await metadata.reload();
+        automations.invalidate();
+        // The process that changed the roles also updates the search index.
+        await users.refreshFieldRestrictions();
+        configurationChanged();
+      } while (reloadAgain);
+    })()
+      .catch((err) => console.error('[bus] reloading the configuration failed', err))
+      .finally(() => {
+        reloading = null;
+      });
+    return reloading;
+  };
   const sales = new SalesService(db, metadata, records);
   const hr = new HrService(metadata, records);
   const finance = new FinanceService(metadata, records);
@@ -166,7 +232,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   executor.launchAgent = (args) => agents.launchForRecord(args);
   automations.agentIds = () => agents.ids();
   const integrations = new IntegrationService(
-    { db, cfg: config.integrations, metadata, records, users, notifications, jobs, events, tenantId: opts.tenantId ?? DEFAULT_TENANT_ID },
+    { db, cfg: config.integrations, metadata, records, users, notifications, jobs, events, bus, tenantId: opts.tenantId ?? DEFAULT_TENANT_ID },
     { fetchImpl: opts.fetchImpl, mailTransport: opts.mailTransport, imapFactory: opts.imapFactory, warn: (message) => console.warn(message) },
   );
   executor.connectorIds = () => integrations.connectors.messageConnectorIds();
@@ -208,11 +274,15 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
     agents,
     integrations,
     realtime,
+    bus,
+    reloadConfiguration,
     async close() {
       integrations.stop();
       await jobs.drain();
       await posting.stop();
       await realtime.close();
+      await bus.stop();
+      await reloading;
       await db.close();
     },
   };

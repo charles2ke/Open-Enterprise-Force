@@ -111,6 +111,27 @@ test('an administrator builds a change in a sandbox and deploys it to production
   const history = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Deployment history' }) });
   await expect(history.getByRole('row').filter({ hasText: name })).toContainText('1 component');
 
+  // A field that only production has can be deleted by a deployment, and undoing the deployment brings it back.
+  const obsolete = `Fax Code ${name}`;
+  const created = await page.request.post('/api/objects/account/fields', { data: { label: obsolete, type: 'text' } });
+  expect(created.ok(), await created.text()).toBe(true);
+  await row.getByRole('link', { name: 'Compare and deploy' }).click();
+  await page.getByRole('checkbox', { name: new RegExp(`^Select .*${obsolete}`) }).check();
+  await page.getByRole('button', { name: 'Deploy to production' }).click();
+  const confirmDelete = page.getByRole('dialog', { name: 'Deploy to production?' });
+  await expect(confirmDelete).toContainText('1 component is deleted from production');
+  await snap(page, '24a-sandbox-deploy-delete');
+  await confirmDelete.getByRole('button', { name: 'Deploy', exact: true }).click();
+  await expect(page.getByText('Deployed 1 component to production')).toBeVisible();
+  expect(await fieldLabels(page, 'account')).not.toContain(obsolete);
+  await page.goto('/setup/sandboxes');
+  await history.getByRole('row').filter({ hasText: obsolete }).getByRole('button', { name: 'Undo' }).click();
+  await page.getByRole('dialog', { name: 'Undo this deployment?' }).getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('Deployment undone')).toBeVisible();
+  await expect(history.getByRole('row').filter({ hasText: 'Undone by' })).toContainText('deleted');
+  expect(await fieldLabels(page, 'account')).toContain(obsolete);
+  await snap(page, '24b-sandbox-deploy-undone');
+
   await row.getByRole('button', { name: `More actions for ${name}` }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('dialog', { name: `Delete sandbox ${name}?` }).getByRole('button', { name: 'Delete sandbox' }).click();

@@ -1,4 +1,5 @@
 import type { NotificationDTO, PresenceViewer, RealtimeServerMessage } from '@titoforce/shared';
+import type { BusMessage, PresenceState } from './bus.ts';
 import type { RecordChangeEvent } from './events.ts';
 import type { Principal } from './principal.ts';
 import type { OwnerRoleCache } from './sharing.ts';
@@ -25,6 +26,10 @@ interface ClientState {
 /** Record changes are batched briefly so bulk edits and imports become a few messages. */
 const FLUSH_MS = 40;
 
+/** How often processes repeat their presence, and how long a silent one is believed to be alive. */
+const STATE_MS = 30_000;
+const PEER_TTL_MS = 100_000;
+
 /** The changes a principal may learn about (wired to `RecordService.visibleChanges`). */
 export type ChangeFilter = (principal: Principal, events: RecordChangeEvent[], ownerRoles: OwnerRoleCache) => Promise<RecordChangeEvent[]>;
 
@@ -34,7 +39,7 @@ export type FieldFilter = (principal: Principal, object: string, field: string) 
 /**
  * Pushes changes to connected users of one organization: record changes (ids only, filtered by read access; clients
  * refetch through the normal API), new notifications, metadata changes and who is viewing or editing a record.
- * State is in-process, so all users of an organization must be served by the same server process.
+ * Each server process has a hub for its own connections; `publish` and `receive` keep the hubs of an organization in step.
  */
 export class RealtimeHub {
   private clients = new Map<RealtimeConnection, ClientState>();
@@ -45,6 +50,11 @@ export class RealtimeHub {
   /** Until set, record changes reach nobody. */
   visibleChanges: ChangeFilter = async () => [];
   fieldVisible: FieldFilter = () => true;
+  /** Sends a message to the hubs of other server processes (wired to the message bus). */
+  publish: ((msg: BusMessage) => void) | null = null;
+  /** Other server processes: who is viewing records there, and when they were last heard of. */
+  private peers = new Map<string, { at: number; presence: PresenceState }>();
+  private stateTimer: NodeJS.Timeout | null = null;
 
   get connectionCount(): number {
     return this.clients.size;
@@ -58,7 +68,7 @@ export class RealtimeHub {
     const st = this.clients.get(conn);
     if (!st) return;
     this.clients.delete(conn);
-    if (st.watching) this.broadcastPresence(st.watching);
+    if (st.watching) this.presenceChanged(st.watching);
   }
 
   /** The record a connection is looking at (null: none), and its object. */
@@ -69,8 +79,8 @@ export class RealtimeHub {
     st.watching = recordId;
     st.object = recordId ? object : null;
     st.editing = null;
-    if (previous && previous !== recordId) this.broadcastPresence(previous);
-    if (recordId) this.broadcastPresence(recordId);
+    if (previous && previous !== recordId) this.presenceChanged(previous);
+    if (recordId) this.presenceChanged(recordId);
   }
 
   /** The field being edited on the watched record ('*' for the whole form, null when done). */
@@ -78,11 +88,23 @@ export class RealtimeHub {
     const st = this.clients.get(conn);
     if (!st || st.watching !== recordId || st.editing === field) return;
     st.editing = field;
-    this.broadcastPresence(recordId);
+    this.presenceChanged(recordId);
   }
 
-  /** Everyone viewing a record, one entry per user (several tabs merge). */
+  /** Everyone viewing a record on any server process, one entry per user (several tabs merge). */
   presence(recordId: string): PresenceViewer[] {
+    const byUser = new Map(this.localPresence(recordId).map((v) => [v.userId, v]));
+    for (const { presence } of this.peers.values()) {
+      for (const v of presence[recordId] ?? []) {
+        const existing = byUser.get(v.userId);
+        if (existing) existing.editing ??= v.editing;
+        else byUser.set(v.userId, { ...v });
+      }
+    }
+    return [...byUser.values()];
+  }
+
+  private localPresence(recordId: string): PresenceViewer[] {
     const byUser = new Map<string, PresenceViewer>();
     for (const [conn, st] of this.clients) {
       if (st.watching !== recordId) continue;
@@ -91,6 +113,11 @@ export class RealtimeHub {
       else byUser.set(conn.userId, { userId: conn.userId, name: conn.name, avatarColor: conn.avatarColor, editing: st.editing });
     }
     return [...byUser.values()];
+  }
+
+  private presenceChanged(recordId: string): void {
+    this.broadcastPresence(recordId);
+    if (this.peers.size) this.publish?.({ kind: 'presence', recordId, viewers: this.localPresence(recordId) });
   }
 
   private broadcastPresence(recordId: string): void {
@@ -107,7 +134,7 @@ export class RealtimeHub {
   }
 
   recordChanged(event: RecordChangeEvent): void {
-    if (!this.clients.size) return;
+    if (!this.clients.size && !this.peers.size) return;
     this.pending.push(event);
     if (!this.timer) {
       this.timer = setTimeout(() => void this.flush(), FLUSH_MS);
@@ -121,6 +148,12 @@ export class RealtimeHub {
     this.timer = null;
     const events = this.pending.splice(0);
     if (events.length) {
+      if (this.peers.size) {
+        this.publish?.({
+          kind: 'records',
+          changes: events.map((e) => ({ type: e.type, object: e.object, record: e.type === 'deleted' ? e.record : { id: e.record.id }, previous: e.previous, by: e.principal.userId ?? null })),
+        });
+      }
       this.delivering = this.delivering.then(() => this.deliver(events)).catch((err) => console.error('[realtime] sending record changes failed', err));
     }
     return this.delivering;
@@ -162,12 +195,85 @@ export class RealtimeHub {
   }
 
   notify(userId: string, notification: NotificationDTO): void {
+    this.notifyLocal(userId, notification);
+    if (this.peers.size) this.publish?.({ kind: 'notification', userId, notification });
+  }
+
+  private notifyLocal(userId: string, notification: NotificationDTO): void {
     for (const conn of this.clients.keys()) if (conn.userId === userId) this.send(conn, { type: 'notification', notification });
   }
 
   /** Objects, fields, layouts, translations or apps changed: clients reload their metadata. */
   metadataChanged(): void {
     for (const conn of this.clients.keys()) this.send(conn, { type: 'metadata' });
+  }
+
+  // ---------- Other server processes ----------
+
+  /** Announces this process to the others, and keeps telling them who is connected here. */
+  join(): void {
+    this.publish?.({ kind: 'hello' });
+    this.publishState();
+    if (this.stateTimer) return;
+    this.stateTimer = setInterval(() => {
+      this.publishState();
+      for (const [id, peer] of this.peers) if (Date.now() - peer.at > PEER_TTL_MS) this.removePeer(id);
+    }, STATE_MS);
+    this.stateTimer.unref();
+  }
+
+  /** Handles a message from another process ('config' is handled by the services). */
+  receive(from: string, msg: BusMessage): void {
+    if (msg.kind === 'bye') return this.removePeer(from);
+    const peer = this.peers.get(from) ?? { at: 0, presence: {} };
+    peer.at = Date.now();
+    this.peers.set(from, peer);
+    switch (msg.kind) {
+      case 'hello':
+        return this.publishState();
+      case 'state': {
+        const before = peer.presence;
+        peer.presence = msg.presence;
+        for (const recordId of new Set([...Object.keys(before), ...Object.keys(msg.presence)])) {
+          if (JSON.stringify(before[recordId]) !== JSON.stringify(msg.presence[recordId])) this.broadcastPresence(recordId);
+        }
+        return;
+      }
+      case 'presence':
+        if (msg.viewers.length) peer.presence[msg.recordId] = msg.viewers;
+        else delete peer.presence[msg.recordId];
+        return this.broadcastPresence(msg.recordId);
+      case 'notification':
+        return this.notifyLocal(msg.userId, msg.notification);
+      case 'records': {
+        if (!this.clients.size) return;
+        const events = msg.changes.map(
+          ({ by, ...e }): RecordChangeEvent => ({ ...e, record: e.record as RecordChangeEvent['record'], changed: [], principal: { type: 'user', userId: by } as Principal }),
+        );
+        this.delivering = this.delivering.then(() => this.deliver(events)).catch((err) => console.error('[realtime] sending record changes failed', err));
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private publishState(): void {
+    const presence: PresenceState = {};
+    for (const { watching } of this.clients.values()) if (watching) presence[watching] ??= this.localPresence(watching);
+    this.publish?.({ kind: 'state', presence });
+  }
+
+  private removePeer(id: string): void {
+    const peer = this.peers.get(id);
+    if (!peer || !this.peers.delete(id)) return;
+    for (const recordId of Object.keys(peer.presence)) this.broadcastPresence(recordId);
+  }
+
+  /** Changes elsewhere may have been missed: clients reconnect, which makes them load everything again. */
+  resync(): void {
+    this.closeConnections();
+    this.join();
   }
 
   private send(conn: RealtimeConnection, msg: RealtimeServerMessage): void {
@@ -182,7 +288,14 @@ export class RealtimeHub {
   async close(): Promise<void> {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    if (this.stateTimer) clearInterval(this.stateTimer);
+    this.stateTimer = null;
     this.pending = [];
+    this.closeConnections();
+    await this.delivering;
+  }
+
+  private closeConnections(): void {
     const conns = [...this.clients.keys()];
     this.clients.clear();
     for (const conn of conns) {
@@ -192,6 +305,5 @@ export class RealtimeHub {
         // Already closed.
       }
     }
-    await this.delivering;
   }
 }

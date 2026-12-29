@@ -12,6 +12,7 @@ import type {
 import type { IntegrationsConfig } from '../config.ts';
 import { type Db, parseJson } from '../db/database.ts';
 import { backfillContactPoints } from '../platform/contact-points.ts';
+import type { MessageBus } from '../platform/bus.ts';
 import type { EventBus, JobQueue } from '../platform/events.ts';
 import type { MetadataService } from '../platform/metadata.ts';
 import type { NotificationService } from '../platform/notifications.ts';
@@ -47,6 +48,7 @@ export interface IntegrationDeps {
   notifications: NotificationService;
   jobs: JobQueue;
   events: EventBus;
+  bus: MessageBus;
   /** The organization (object storage keys are kept apart per organization). */
   tenantId: string;
 }
@@ -81,6 +83,7 @@ export class IntegrationService {
   private metadata: MetadataService;
   private users: UserService;
   private jobs: JobQueue;
+  private bus: MessageBus;
   private queued = new Set<string>();
   /** Accounts to sync again when their running sync ends, because it started before a change it must not miss. */
   private rerun = new Set<string>();
@@ -94,6 +97,7 @@ export class IntegrationService {
     this.metadata = deps.metadata;
     this.users = deps.users;
     this.jobs = deps.jobs;
+    this.bus = deps.bus;
     this.secrets = new SecretBox(deps.db, deps.cfg.secretKey, deps.cfg.requireSecretKey);
     if (opts.warn) this.secrets.warn = opts.warn;
     this.accounts = new AccountService(deps.db, deps.cfg, this.secrets, fetchImpl);
@@ -262,29 +266,38 @@ export class IntegrationService {
     if (this.accounts.syncing.has(id)) return null;
     this.accounts.syncing.add(id);
     try {
-      const account = await this.accounts.get(id);
-      if (!account) return null;
-      const errors: string[] = [];
-      let stop = false;
-      const attempt = async <T>(label: string, fn: (a: Account) => Promise<T>): Promise<T | null> => {
-        try {
-          return await fn(account);
-        } catch (err) {
-          stop ||= needsUser(err);
-          errors.push(`${label}: ${errorMessage(err)}`);
-          return null;
-        }
-      };
-      const caps = this.accounts.capabilities(account);
-      const mail = caps.syncEmail && account.settings.syncEmail ? await attempt('Email', (a) => this.mail.syncMail(a)) : null;
-      const calendar = caps.calendar && account.settings.syncCalendar && !stop ? await attempt('Calendar', (a) => this.calendar.syncCalendar(a)) : null;
-      const error = errors.length ? errors.join(' ') : null;
-      await this.accounts.recordSync(id, error, stop);
-      return { mail, calendar, error };
+      let result: SyncResult | null = null;
+      // Another server process may be syncing the account.
+      await this.bus.exclusively(`sync:${id}`, async () => {
+        result = await this.syncNow(id);
+      });
+      return result;
     } finally {
       this.accounts.syncing.delete(id);
       if (this.rerun.delete(id)) this.enqueueSync(id);
     }
+  }
+
+  private async syncNow(id: string): Promise<SyncResult | null> {
+    const account = await this.accounts.get(id);
+    if (!account) return null;
+    const errors: string[] = [];
+    let stop = false;
+    const attempt = async <T>(label: string, fn: (a: Account) => Promise<T>): Promise<T | null> => {
+      try {
+        return await fn(account);
+      } catch (err) {
+        stop ||= needsUser(err);
+        errors.push(`${label}: ${errorMessage(err)}`);
+        return null;
+      }
+    };
+    const caps = this.accounts.capabilities(account);
+    const mail = caps.syncEmail && account.settings.syncEmail ? await attempt('Email', (a) => this.mail.syncMail(a)) : null;
+    const calendar = caps.calendar && account.settings.syncCalendar && !stop ? await attempt('Calendar', (a) => this.calendar.syncCalendar(a)) : null;
+    const error = errors.length ? errors.join(' ') : null;
+    await this.accounts.recordSync(id, error, stop);
+    return { mail, calendar, error };
   }
 
   /**

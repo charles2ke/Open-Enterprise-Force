@@ -491,6 +491,64 @@ test('writes an email from an organization template and shows when it is opened 
   }
 });
 
+test('writes emails and templates with formatting, links and images', async ({ page }) => {
+  const relay = await startSmtpRelay();
+  const name = `Formatted welcome ${Date.now().toString(36)}`;
+  try {
+    await signIn(page, 'maria');
+    await page.goto('/settings');
+    await page.getByRole('button', { name: 'New template' }).click();
+    const dialog = page.getByRole('dialog', { name: 'New personal template' });
+    await dialog.getByLabel('Name').fill(name);
+    await dialog.getByLabel('Subject').fill('Welcome, {{ recipient.first_name }}');
+    await dialog.getByLabel('Message', { exact: true }).fill('Hi {{ recipient.first_name }}');
+    await dialog.getByRole('switch', { name: 'Formatting' }).click();
+    const template = dialog.getByRole('textbox', { name: 'Message', exact: true });
+    await expect(template).toHaveText('Hi {{ recipient.first_name }}');
+    await template.press('ControlOrMeta+a');
+    await dialog.getByRole('button', { name: 'Bold' }).click();
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText(`Template ${name} saved`)).toBeVisible();
+
+    const lena = await createContact(page, 'Lena', 'Rich');
+    await page.goto(`/r/${lena.id}`);
+    await page.getByRole('radio', { name: 'Email' }).click();
+    const form = page.getByRole('form', { name: 'Email', exact: true });
+    await form.getByRole('button', { name: 'Templates' }).click();
+    await page.getByRole('group', { name: 'Yours' }).getByRole('button', { name }).click();
+    const message = form.getByRole('textbox', { name: 'Message', exact: true });
+    await expect(message.locator('b')).toHaveText('Hi Lena');
+    await message.press('ControlOrMeta+End');
+    await message.press('Enter');
+    await form.getByRole('button', { name: 'Bold' }).click();
+    await message.pressSequentially('Read our guide');
+    for (let i = 0; i < 5; i++) await message.press('Shift+ArrowLeft');
+    await form.getByRole('button', { name: 'Link', exact: true }).click();
+    await form.getByLabel('Address of the link').fill('northwind-e2e.example/guide');
+    await form.getByLabel('Address of the link').press('Enter');
+    await expect(message.getByRole('link', { name: 'guide' })).toHaveAttribute('href', 'https://northwind-e2e.example/guide');
+    await message.press('ControlOrMeta+End');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), form.getByRole('button', { name: 'Insert image' }).click()]);
+    await chooser.setFiles({ name: 'logo.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') });
+    await expect(message.getByRole('img', { name: 'logo' })).toBeAttached();
+    await snap(page, '68a-formatted-email');
+    await form.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText('Email sent', { exact: true })).toBeVisible();
+
+    expect(relay.messages).toHaveLength(1);
+    const sent = mailText(relay.messages[0]!.data);
+    expect(sent).toContain('<b>Hi Lena</b>');
+    expect(sent).toContain('<a href="https://northwind-e2e.example/guide">guide</a>');
+    expect(sent).toContain('guide (https://northwind-e2e.example/guide)');
+    expect(sent).toMatch(/<img [^>]*src="cid:/);
+    await expect(timelineItem(page, 'History', 'Welcome, Lena')).toContainText('Read our guide');
+  } finally {
+    await relay.close();
+    const templates = (await (await page.request.get('/api/email-templates')).json()) as { id: string; name: string }[];
+    for (const tpl of templates.filter((x) => x.name === name)) await page.request.delete(`/api/email-templates/${tpl.id}`);
+  }
+});
+
 test('turns the support mailbox into a shared inbox that the team answers from', async ({ page, request }) => {
   const address = `support.${Date.now().toString(36)}@titoforce.example`;
   const password = 'mailbox-app-password';
@@ -530,6 +588,9 @@ test('turns the support mailbox into a shared inbox that the team answers from',
     await expect(dialog.getByLabel('Email from unknown senders')).toHaveValue('case');
     await dialog.getByLabel('Owner').selectOption({ label: 'Sofia Rossi' });
     await dialog.getByRole('checkbox', { name: /^Maria Garcia/ }).check();
+    await dialog.getByRole('button', { name: 'Add rule' }).click();
+    await dialog.getByLabel('Subject or message contains').fill('no-such-topic');
+    await dialog.getByLabel('Assign to').selectOption({ label: 'Maria Garcia' });
     await snap(page, '69-new-shared-inbox');
     await dialog.getByRole('button', { name: 'Create inbox' }).click();
     await expect(page.getByText(`Shared inbox ${inbox} created`)).toBeVisible();
