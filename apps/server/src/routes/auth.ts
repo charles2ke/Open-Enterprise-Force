@@ -90,7 +90,7 @@ export function authRoutes(app: FastifyInstance, s: Services, platform: Platform
     if (!session) throw new AppError(401, 'invalid_credentials', 'Invalid email or password');
     reply.setCookie(sessionCookieName(tenant.id), token, sessionCookieOptions(config));
     // API clients may ask for the token to use as "Authorization: Bearer <token>".
-    const info: SessionInfo = { user: session.user, permissions: session.permissions, organization: platform.info(tenant) };
+    const info: SessionInfo = { user: session.user, permissions: session.permissions, organization: platform.info(tenant), currency: services.currency.settings() };
     return { ...info, ...extra, ...(issueToken ? { token } : {}) };
   }
 
@@ -260,7 +260,7 @@ export function authRoutes(app: FastifyInstance, s: Services, platform: Platform
 
   app.get('/api/auth/session', async (req): Promise<SessionInfo> => {
     const a = auth(req);
-    return { user: a.user, permissions: a.permissions, organization: platform.info(tenantOf(req)) };
+    return { user: a.user, permissions: a.permissions, organization: platform.info(tenantOf(req)), currency: s.currency.settings() };
   });
 
   app.post('/api/auth/password', async (req) => {

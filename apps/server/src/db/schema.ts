@@ -54,6 +54,7 @@ export const TABLES = [
   'posting_queue',
   'posting_documents',
   'posting_records',
+  'currency_rates',
   'schema_migrations',
 ] as const;
 
@@ -671,6 +672,13 @@ const MIGRATIONS: Migration[] = [
       'ALTER TABLE shared_inboxes ADD COLUMN last_assigned_id TEXT',
       // Formatted templates; body then has the plain-text version.
       'ALTER TABLE email_templates ADD COLUMN html TEXT',
+      // Value of one unit in the corporate currency, from a date until the next one (see platform/currency.ts).
+      `CREATE TABLE currency_rates (
+        currency TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        rate DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (currency, start_date)
+      )`,
     ],
   },
 ];

@@ -51,6 +51,8 @@ export interface FinanceSummary {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+/** An amount of a document in the corporate currency. */
+const corporate = (doc: CrmRecord, field: string) => num(doc.fields[field]) * (doc.currency?.rate ?? 1);
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : Number(v) || 0);
 
 function bucketFor(daysPastDue: number): AgingBucket {
@@ -109,7 +111,7 @@ export class FinanceService {
     const result: OpenBalances = { open: 0, overdue: 0, count: 0, overdueCount: 0, aging: Object.fromEntries(AGING_BUCKETS.map((b) => [b, 0])) as Record<AgingBucket, number> };
     const today = Date.parse(asOf);
     for (const doc of docs) {
-      const balance = num(doc.fields.balance_due);
+      const balance = corporate(doc, 'balance_due');
       if (balance <= 0) continue;
       const due = typeof doc.fields.due_date === 'string' ? Date.parse(doc.fields.due_date) : Number.NaN;
       const daysPastDue = Number.isNaN(due) ? 0 : Math.floor((today - due) / DAY_MS);
@@ -147,8 +149,8 @@ export class FinanceService {
     for (const p of await this.all(principal, 'payment', filters, state)) {
       const month = byKey.get(String(p.fields.payment_date ?? '').slice(0, 7));
       if (!month) continue;
-      if (p.fields.direction === 'Incoming') month.incoming += num(p.fields.amount);
-      else if (p.fields.direction === 'Outgoing') month.outgoing += num(p.fields.amount);
+      if (p.fields.direction === 'Incoming') month.incoming += corporate(p, 'amount');
+      else if (p.fields.direction === 'Outgoing') month.outgoing += corporate(p, 'amount');
     }
     return months.map((m) => ({ ...m, incoming: round2(m.incoming), outgoing: round2(m.outgoing), net: round2(m.incoming - m.outgoing) }));
   }

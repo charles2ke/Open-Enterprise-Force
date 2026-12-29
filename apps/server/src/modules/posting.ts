@@ -1,6 +1,7 @@
 import type { CrmRecord, PostingAccountKey, PostingAccounts, PostingSettingsInput, PostingStatusDTO, RecordData } from '@titoforce/shared';
 import { type Db, jsonText, parseJson } from '../db/database.ts';
 import { EventBus, type RecordChangeEvent } from '../platform/events.ts';
+import { currencyDate, currencyOf, loadCurrencies, rateOn } from '../platform/currency.ts';
 import type { MetadataService } from '../platform/metadata.ts';
 import type { NotificationService } from '../platform/notifications.ts';
 import { assertSetup, objectPermission, type Principal, systemPrincipal } from '../platform/principal.ts';
@@ -28,6 +29,7 @@ const CHART: Record<PostingAccountKey, { number: string; name: string; type: str
   revenue: { number: '4000', name: 'Sales Revenue', type: 'Revenue' },
   cogs: { number: '5000', name: 'Cost of Goods Sold', type: 'Expense' },
   expense: { number: '6900', name: 'General Expenses', type: 'Expense' },
+  fx: { number: '7000', name: 'Foreign Exchange Gain or Loss', type: 'Expense' },
 };
 const ACCOUNT_KEYS = Object.keys(CHART) as PostingAccountKey[];
 
@@ -56,6 +58,14 @@ interface LedgerState {
   entry: Entry | null;
   /** How often the document was posted, to number the entries of later versions. */
   version: number;
+  /** The rate the document was posted with. It stays when rates are edited, as long as its currency and date do. */
+  rate?: BookedRate;
+}
+
+interface BookedRate {
+  currency: string;
+  date: string;
+  rate: number;
 }
 
 interface Move {
@@ -172,9 +182,20 @@ export class PostingService {
 
   private async enqueueWrite(tx: Db, object: string, id: string, before: RecordData | null, after: RecordData | null): Promise<void> {
     if (DOCUMENTS.includes(object) && this.standard(object)) await this.enqueue(tx, object, id);
+    if (object === 'payment' && this.standard(object) && this.metadata.currencies.enabled) {
+      // Payments of one document share its rounding: together they clear exactly what it posted.
+      for (const field of ['invoice', 'vendor_bill']) {
+        for (const doc of new Set([str(before?.[field]), str(after?.[field])])) if (doc) await this.enqueuePayments(tx, field, doc);
+      }
+    }
     const parentField = LINES[object];
     if (!parentField || !this.standard(object, parentField)) return;
     for (const parent of new Set([str(before?.[parentField]), str(after?.[parentField])])) if (parent) await this.enqueue(tx, parentField, parent);
+  }
+
+  private async enqueuePayments(tx: Db, field: string, document: string): Promise<void> {
+    const rows = await tx.all<{ id: string }>(`SELECT id FROM records WHERE object_api_name = 'payment' AND ${jsonText(tx, field)} = ? ORDER BY id`, [document]);
+    for (const row of rows) await this.enqueue(tx, 'payment', row.id);
   }
 
   private async enqueue(tx: Db, object: string, id: string): Promise<void> {
@@ -189,9 +210,12 @@ export class PostingService {
   async drain(): Promise<void> {
     const failed = new Set<string>();
     for (;;) {
-      const rows = await this.db.all<QueueRow>('SELECT record_id, object_api_name, token, attempts FROM posting_queue WHERE retry_at IS NULL OR retry_at <= ? ORDER BY created_at, record_id LIMIT 100', [
-        nowIso(),
-      ]);
+      // Payments last: they settle what the invoice or bill posted.
+      const rows = await this.db.all<QueueRow>(
+        `SELECT record_id, object_api_name, token, attempts FROM posting_queue WHERE retry_at IS NULL OR retry_at <= ?
+         ORDER BY CASE WHEN object_api_name = 'payment' THEN 1 ELSE 0 END, created_at, record_id LIMIT 100`,
+        [nowIso()],
+      );
       const due = rows.filter((r) => !failed.has(r.record_id));
       if (!due.length) return;
       for (const row of due) {
@@ -384,7 +408,8 @@ export class PostingService {
       if (!issued) await this.forget(tx, id, 'gl');
       return;
     }
-    const entry = issued ? await this.entryFor(tx, records, doc, settings) : null;
+    const rate = issued ? await this.rateFor(tx, doc, state) : undefined;
+    const entry = rate ? await this.entryFor(tx, records, doc!, settings, rate) : null;
     const current = state?.entry ?? null;
     if (sameEntry(entry, current)) return;
 
@@ -423,11 +448,52 @@ export class PostingService {
       await write(`${name}${suffix(version)} (reversal)`, reversed, entry ? current.date : later(today(), current.date), `Reversal of the posting for ${name}`);
     }
     if (entry) await write(`${name}${suffix(version + 1)}`, entry, entry.date, `Posted automatically for ${name}`);
-    await this.saveState(tx, id, 'gl', object, { name, ownerId, entry, version: entry ? version + 1 : version } satisfies LedgerState);
+    await this.saveState(tx, id, 'gl', object, { name, ownerId, entry, version: entry ? version + 1 : version, rate } satisfies LedgerState);
+    const settles = object === 'invoice' || object === 'vendor_bill';
+    if (settles && this.metadata.currencies.enabled && (state?.rate?.rate !== rate?.rate || !current !== !entry)) await this.enqueuePayments(tx, object, id);
+  }
+
+  private async rateFor(tx: Db, doc: CrmRecord, state: LedgerState | null): Promise<BookedRate> {
+    const currencies = await loadCurrencies(tx);
+    const currency = currencyOf(currencies, doc);
+    const date = currencyDate(doc.object, doc);
+    if (state?.rate?.currency === currency && state.rate.date === date) return state.rate;
+    return { currency, date, rate: rateOn(currencies, currency, date) };
+  }
+
+  /**
+   * What a payment settles of its invoice or bill, in corporate cents at the rate the document was posted with, so a
+   * document paid in full leaves nothing open. Null when the document is not in the ledger: there is no difference.
+   */
+  private async settled(tx: Db, records: RecordService, payment: CrmRecord, rate: number): Promise<number | null> {
+    const object = payment.fields.direction === 'Incoming' ? 'invoice' : 'vendor_bill';
+    const id = str(payment.fields[object]);
+    const document = id ? await records.getRaw(id) : undefined;
+    if (!document) return null;
+    const { state } = await this.state<LedgerState>(tx, document.id, 'gl');
+    if (!state?.entry) return null;
+    const booked = state.rate?.rate ?? 1;
+    const currencies = await loadCurrencies(tx);
+    const currency = currencyOf(currencies, document);
+    const payments = (await this.children(tx, records, 'payment', object, document.id)).filter((p) => p.fields.direction === payment.fields.direction);
+    const key = (p: CrmRecord) => `${currencyDate('payment', p)} ${p.createdAt} ${p.id}`;
+    payments.sort((a, b) => (key(a) < key(b) ? -1 : 1));
+    let before = 0;
+    for (const p of payments) {
+      const paidIn = currencyOf(currencies, p);
+      const date = currencyDate('payment', p);
+      const paid = p.id === payment.id ? rate : rateOn(currencies, paidIn, date);
+      const amount = cents(p.fields.amount) * (paidIn === currency ? 1 : paid / rateOn(currencies, currency, date));
+      if (p.id === payment.id) return Math.round((before + amount) * booked) - Math.round(before * booked);
+      before += amount;
+    }
+    return null;
   }
 
   /** What an issued document posts, or null when it amounts to nothing. */
-  private async entryFor(tx: Db, records: RecordService, doc: CrmRecord, settings: StoredSettings): Promise<Entry | null> {
+  private async entryFor(tx: Db, records: RecordService, doc: CrmRecord, settings: StoredSettings, { rate }: BookedRate): Promise<Entry | null> {
+    // The ledger is kept in the corporate currency.
+    const booked = (v: unknown) => Math.round(cents(v) * rate);
     const f = doc.fields;
     const account = (key: PostingAccountKey) => this.account(tx, records, settings, key);
     const line = async (key: PostingAccountKey, amount: number, text: string): Promise<Line[]> => (amount ? [{ account: await account(key), amount, text }] : []);
@@ -437,14 +503,14 @@ export class PostingService {
     switch (doc.object) {
       case 'invoice': {
         date = str(f.invoice_date) ?? date;
-        const total = cents(f.total);
-        const tax = cents(f.tax);
+        const total = booked(f.total);
+        const tax = booked(f.tax);
         lines.push(...(await line('receivable', total, `${doc.name}: receivable`)));
         let revenue = total - tax;
         for (const l of await this.children(tx, records, 'invoice_line', 'invoice', doc.id)) {
           const product = str(l.fields.product);
           const own = product ? str((await records.getRaw(product))?.fields.revenue_account) : null;
-          const amount = cents(l.fields.line_total);
+          const amount = booked(l.fields.line_total);
           if (!own || !amount) continue;
           lines.push({ account: own, amount: -amount, text: `${doc.name}: revenue` });
           revenue -= amount;
@@ -456,7 +522,7 @@ export class PostingService {
       case 'vendor_bill': {
         source = 'Purchasing';
         date = str(f.bill_date) ?? date;
-        const amount = cents(f.amount);
+        const amount = booked(f.amount);
         const debit = str(f.expense_account) ?? (await account(str(f.purchase_order) ? 'inventory' : 'expense'));
         lines.push({ account: debit, amount, text: `${doc.name}: cost` }, ...(await line('payable', -amount, `${doc.name}: payable`)));
         break;
@@ -465,9 +531,11 @@ export class PostingService {
         const incoming = f.direction === 'Incoming';
         source = incoming ? 'Sales' : 'Purchasing';
         date = str(f.payment_date) ?? date;
-        const amount = cents(f.amount);
+        const amount = booked(f.amount);
+        const settled = (await this.settled(tx, records, doc, rate)) ?? amount;
         lines.push(...(await line('cash', incoming ? amount : -amount, `${doc.name}: ${incoming ? 'received' : 'paid'}`)));
-        lines.push(...(await line(incoming ? 'receivable' : 'payable', incoming ? -amount : amount, `${doc.name}: ${incoming ? 'receivable' : 'payable'} settled`)));
+        lines.push(...(await line(incoming ? 'receivable' : 'payable', incoming ? -settled : settled, `${doc.name}: ${incoming ? 'receivable' : 'payable'} settled`)));
+        lines.push(...(await line('fx', incoming ? settled - amount : amount - settled, `${doc.name}: exchange rate difference`)));
         break;
       }
       case 'shipment': {
@@ -557,7 +625,8 @@ export class PostingService {
     settings.enabled = input.enabled;
     await this.saveSettings(tx, settings);
     if (!enabling) return;
-    for (const key of ACCOUNT_KEYS) await this.account(tx, records, settings, key);
+    // The account for exchange rate differences is only created once there are any.
+    for (const key of ACCOUNT_KEYS) if (key !== 'fx') await this.account(tx, records, settings, key);
     for (const object of DOCUMENTS) {
       const rows = await tx.all<{ id: string; data: unknown; excluded: number | null; kind: string | null }>(
         `SELECT r.id, r.data, d.excluded, d.kind FROM records r LEFT JOIN posting_documents d ON d.record_id = r.id AND d.kind = 'gl' WHERE r.object_api_name = ?`,

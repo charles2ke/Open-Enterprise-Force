@@ -391,7 +391,7 @@ export class UserService {
     await this.challenges.revokeForUser(userId);
   }
 
-  async resolveSession(token: string): Promise<(Omit<SessionInfo, 'organization'> & { principal: Principal }) | null> {
+  async resolveSession(token: string): Promise<(Omit<SessionInfo, 'organization' | 'currency'> & { principal: Principal }) | null> {
     if (tokenTenant(token) !== this.tenantId) return null;
     const row = await this.db.get<UserRow & { expires_at: string }>(
       `${USER_SELECT} JOIN sessions s ON s.user_id = u.id WHERE s.id = ? AND s.expires_at > ? AND u.active = 1`,

@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { api, errorMessage } from '../../api.ts';
 import { inSentence, t } from '../../i18n/index.ts';
-import { fieldDef, valueOf } from '../../lib/format.ts';
+import { fieldDef, recordCurrency, valueOf } from '../../lib/format.ts';
 import { invalidateRecordData, usePermissions } from '../../lib/hooks.ts';
 import { useConfirm, useToast } from '../feedback.tsx';
 import { FieldInput } from '../FieldInput.tsx';
@@ -80,7 +80,7 @@ function BulkEditModal({ def, ids, open, onClose, onDone }: { def: ObjectDef; id
         </FormField>
         {f && (
           <FormField label={t('views.table.newValue')} htmlFor="bulk-value" help={t('views.table.newValueHelp')}>
-            <FieldInput key={f.apiName} id="bulk-value" field={f} value={value} onChange={setValue} />
+            <FieldInput key={f.apiName} id="bulk-value" field={f} value={value} currency={recordCurrency(def.apiName)} onChange={setValue} />
           </FormField>
         )}
       </div>
@@ -285,7 +285,7 @@ export function TableView({
                           {r.name || t('views.noName')}
                         </Link>
                       ) : (
-                        <FieldValue field={f} value={valueOf(r, f.apiName)} refs={refs} />
+                        <FieldValue field={f} value={valueOf(r, f.apiName)} refs={refs} currency={recordCurrency(r.object, r)} />
                       )}
                     </td>
                   ))}

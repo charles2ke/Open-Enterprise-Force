@@ -23,6 +23,8 @@ export default {
     apps: 'Apps',
     /** Setup page where administrators translate object, field, picklist, layout and app labels. */
     translations: 'Translations',
+    /** Setup page for the currencies documents can be in and their exchange rates. */
+    currencies: 'Currencies',
     integrations: 'Email, Calendar & Phone',
     /** Setup page for the organization's email templates. */
     emailTemplates: 'Email Templates',

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
 import { ApiError, errorMessage } from '../api.ts';
 import { getLocale, isLocale, setLocale, t } from '../i18n/index.ts';
+import { setCurrencies } from '../lib/format.ts';
 import { CurrentAppContext, SessionContext, storeAppId, storedAppId, useSession } from '../lib/hooks.ts';
 import { RealtimeProvider } from '../lib/realtime.tsx';
 import { Button, ErrorBanner, Spinner } from './ui.tsx';
@@ -66,6 +67,7 @@ export function RequireAuth() {
     const next = location.pathname + location.search;
     return <Navigate to={next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`} replace />;
   }
+  setCurrencies(session.data.currency);
   return (
     <SessionContext.Provider value={session.data}>
       <CurrentAppContext.Provider value={appCtx}>

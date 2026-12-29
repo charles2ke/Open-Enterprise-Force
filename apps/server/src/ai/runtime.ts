@@ -364,6 +364,7 @@ export class AgentService {
     const users = (await this.deps.users.listUsers(false)).filter((u) => u.active);
     const gen = plan(input, {
       metadata: metadataFor(this.deps.metadata, state.principal),
+      currencies: this.deps.metadata.currencies,
       permissions: state.principal.permissions,
       agent: state.agent,
       tools: new Set(this.allowedTools(state.agent).map((t) => t.name)),

@@ -232,7 +232,7 @@ export class SalesService {
     const totals: ForecastRow = { key: 'total', label: 'Total', pipeline: 0, bestCase: 0, commit: 0, weighted: 0, closedWon: 0, count: 0 };
     const hasCategory = def.fields.some((x) => x.apiName === 'forecast_category');
     for (const r of opportunities) {
-      const amount = Number(r.fields.amount ?? 0);
+      const amount = Number(r.fields.amount ?? 0) * (r.currency?.rate ?? 1);
       const stage = String(r.fields.stage ?? '');
       const probability = Number(r.fields.probability ?? 0);
       const category = hasCategory ? String(r.fields.forecast_category ?? '') : '';
@@ -252,7 +252,15 @@ export class SalesService {
         }
       }
     }
-    const round = (row: ForecastRow) => ({ ...row, weighted: Math.round(row.weighted * 100) / 100 });
+    const cents = (n: number) => Math.round(n * 100) / 100;
+    const round = (row: ForecastRow) => ({
+      ...row,
+      pipeline: cents(row.pipeline),
+      bestCase: cents(row.bestCase),
+      commit: cents(row.commit),
+      weighted: cents(row.weighted),
+      closedWon: cents(row.closedWon),
+    });
     return { rows: [...rows.values()].map(round), totals: round(totals), truncated: opportunities.length < matchingCount, matchingCount };
   }
 }

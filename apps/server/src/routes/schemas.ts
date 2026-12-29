@@ -327,9 +327,15 @@ export const dashboard = z.object({
 
 export const postingSettings = z.object({
   enabled: z.boolean(),
-  accounts: z.partialRecord(z.enum(['cash', 'receivable', 'inventory', 'payable', 'sales_tax', 'revenue', 'cogs', 'expense']), id.nullable()).optional(),
+  accounts: z.partialRecord(z.enum(['cash', 'receivable', 'inventory', 'payable', 'sales_tax', 'revenue', 'cogs', 'expense', 'fx']), id.nullable()).optional(),
   includeExisting: z.boolean().optional(),
 });
+const currencyCode = z.string().regex(/^[A-Z]{3}$/);
+const exchangeRate = z.number().positive().max(1_000_000_000);
+export const currencies = z.object({ corporate: currencyCode.optional(), add: z.array(z.object({ currency: currencyCode, rate: exchangeRate })).max(50).optional() });
+export const currencyRate = z.object({ currency: currencyCode, startDate: z.iso.date(), rate: exchangeRate });
+export const currencyRateKey = currencyRate.omit({ rate: true });
+
 export const convertLead = z.object({ createOpportunity: z.boolean().optional(), opportunityName: z.string().max(255).optional(), accountId: id.optional() });
 export const importCsv = z.object({ csv: z.string().min(1).max(5_000_000) });
 export const markRead = z.object({ ids: z.array(id).max(500).optional() });

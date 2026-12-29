@@ -1,5 +1,7 @@
 // Shared domain types for the titoForce platform (used by server and web).
 
+import type { CurrencySettings } from './currency.ts';
+
 export const FIELD_TYPES = [
   'text',
   'longtext',
@@ -120,6 +122,8 @@ export interface CrmRecord {
   fields: RecordData;
   /** What the signed-in user may do with this record, including access granted by sharing rules. */
   access?: RecordAccess;
+  /** The currency of the record's amounts and its rate to the corporate currency (only with several currencies). */
+  currency?: { code: string; rate: number };
 }
 
 export interface RecordAccess {
@@ -263,6 +267,7 @@ export interface SessionInfo {
   user: UserDTO;
   permissions: RolePermissions;
   organization: OrganizationInfo;
+  currency: CurrencySettings;
 }
 
 /** Response of POST /api/auth/login: a session, or a second step. */
@@ -699,6 +704,8 @@ export interface ReportResult {
   total: number;
   metricLabel: string;
   format: 'number' | 'currency' | 'percent';
+  /** Currency of the values (the corporate currency), when they are amounts. */
+  currency?: string;
 }
 
 export interface DashboardWidget {
@@ -1574,7 +1581,7 @@ export interface EditConflictDetails {
 // ---------- Automatic postings ----------
 
 /** Accounts automatic general-ledger postings use. */
-export type PostingAccountKey = 'cash' | 'receivable' | 'inventory' | 'payable' | 'sales_tax' | 'revenue' | 'cogs' | 'expense';
+export type PostingAccountKey = 'cash' | 'receivable' | 'inventory' | 'payable' | 'sales_tax' | 'revenue' | 'cogs' | 'expense' | 'fx';
 export type PostingAccounts = Record<PostingAccountKey, string | null>;
 
 export interface PostingSettingsInput {

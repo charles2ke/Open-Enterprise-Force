@@ -1,0 +1,64 @@
+import { expect, test } from '@playwright/test';
+import { PASSWORD, snap } from './helpers.ts';
+
+// Several currencies can't be turned off again, so this runs in an organization of its own.
+test('an administrator adds a currency and works with documents in it', async ({ page }) => {
+  test.setTimeout(90_000);
+  const slug = `currency-${Date.now() % 1_000_000}`;
+  const headers = { 'x-tito-org': slug };
+  const signup = await page.request.post('/api/signup', { data: { organization: slug, organizationName: 'Rhine Supplies', name: 'Lena Novak', email: 'lena@rhine.example', password: PASSWORD, demo: false } });
+  expect(signup.ok(), await signup.text()).toBe(true);
+  await page.goto(`/login?org=${slug}`);
+  await page.getByLabel('Email').fill('lena@rhine.example');
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('button', { name: 'User menu' })).toBeVisible();
+
+  await page.goto('/setup/currencies');
+  await expect(page.getByText('All amounts are in USD.')).toBeVisible();
+  await page.getByRole('button', { name: 'Add currency' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a currency' });
+  await dialog.getByLabel('Currency', { exact: false }).selectOption('EUR');
+  await dialog.getByLabel('Value of 1 EUR in USD').fill('1.1');
+  await dialog.getByRole('button', { name: 'Add currency' }).click();
+  await expect(dialog).toBeHidden();
+  const euro = page.getByRole('region', { name: 'EUR' });
+  await euro.getByLabel('Starting on').fill('2025-03-01');
+  await euro.getByLabel('Value of 1 EUR in USD').fill('1.25');
+  await euro.getByRole('button', { name: 'Set rate' }).click();
+  await expect(euro.getByRole('listitem')).toHaveCount(2);
+  await expect(euro.getByRole('listitem').first()).toContainText('1.25 USD');
+  await expect(page.getByLabel('Corporate currency')).toBeDisabled();
+  await snap(page, '26a-currencies');
+
+  const create = async (object: string, fields: Record<string, unknown>) => {
+    const res = await page.request.post(`/api/records/${object}`, { headers, data: { fields } });
+    expect(res.ok(), await res.text()).toBe(true);
+    return ((await res.json()) as { record: { id: string } }).record.id;
+  };
+  const account = await create('account', { name: 'Kölner Werke' });
+  const day = new Date().toISOString().slice(0, 10);
+  await create('opportunity', { name: 'Dollar deal', account, stage: 'Prospecting', close_date: day, amount: 100 });
+
+  // The form names the currency chosen in it.
+  await page.goto('/o/opportunity');
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  const form = page.getByRole('dialog');
+  await form.getByLabel('Currency', { exact: true }).selectOption('EUR');
+  await expect(form.getByText('€', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const deal = await create('opportunity', { name: 'Euro deal', account, stage: 'Prospecting', close_date: day, amount: 1000, currency_code: 'EUR' });
+  await page.goto(`/r/${deal}`);
+  await expect(page.getByText('€1,000').first()).toBeVisible();
+  await snap(page, '26b-euro-opportunity');
+
+  // The board shows each deal in its currency and adds them up in the corporate one.
+  await page.goto('/o/opportunity');
+  await page.getByRole('button', { name: 'Kanban' }).click();
+  await expect(page.getByText('€1,000').first()).toBeVisible();
+  await expect(page.getByText('$1.4K')).toBeVisible();
+  await snap(page, '26c-kanban-currencies');
+  await page.goto('/forecast');
+  await expect(page.getByText('$1,350').first()).toBeVisible();
+});

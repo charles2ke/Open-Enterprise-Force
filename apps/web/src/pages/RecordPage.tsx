@@ -17,7 +17,7 @@ import { PresenceBar } from '../components/record/Presence.tsx';
 import { RecordFormModal } from '../components/RecordForm.tsx';
 import { Button, EmptyState, ErrorBanner, Loading, MenuItem, ObjectTile, Popover, Tabs } from '../components/ui.tsx';
 import { inSentence, t, tEn } from '../i18n/index.ts';
-import { valueOf } from '../lib/format.ts';
+import { recordCurrency, valueOf } from '../lib/format.ts';
 import { invalidateRecordData, useAiPanel, useAuth, useObjectDef, usePermissions } from '../lib/hooks.ts';
 import { headerFields, useLayout } from '../lib/layout.ts';
 import { usePresence } from '../lib/realtime.tsx';
@@ -73,7 +73,7 @@ function Highlights({ def, record, refs, layout }: { def: ObjectDef; record: Crm
         <div key={f.apiName} className="min-w-0">
           <dt className="text-xs text-slate-500">{f.label}</dt>
           <dd className="max-w-64 truncate text-sm font-medium text-slate-900">
-            <FieldValue field={f} value={valueOf(record, f.apiName)} refs={refs} />
+            <FieldValue field={f} value={valueOf(record, f.apiName)} refs={refs} currency={recordCurrency(record.object, record)} />
           </dd>
         </div>
       ))}

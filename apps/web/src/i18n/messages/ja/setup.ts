@@ -19,6 +19,7 @@ export default {
     sso: 'シングルサインオン',
     apps: 'アプリ',
     translations: '翻訳',
+    currencies: '通貨',
     integrations: 'メール・カレンダー・電話',
     emailTemplates: 'メールテンプレート',
     sharedInboxes: '共有受信トレイ',

@@ -4,6 +4,7 @@ import { Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { api, qs } from '../api.ts';
 import { inSentence, t } from '../i18n/index.ts';
+import { currencySymbol } from '../lib/format.ts';
 import { useDebounced, useObjects, useUsers } from '../lib/hooks.ts';
 import { cx } from './ui.tsx';
 
@@ -177,6 +178,7 @@ export function FieldInput({
   refLabel,
   id,
   invalid,
+  currency,
 }: {
   field: FieldDef;
   value: unknown;
@@ -184,7 +186,10 @@ export function FieldInput({
   refLabel?: string | null;
   id?: string;
   invalid?: boolean;
+  /** Currency of an amount, or null when it is not known. */
+  currency?: string | null;
 }) {
+  const symbol = field.type === 'currency' && currency ? currencySymbol(currency) : '';
   const cls = cx('input', invalid && 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20');
   const str = value === null || value === undefined ? '' : String(value);
   switch (field.type) {
@@ -195,13 +200,13 @@ export function FieldInput({
     case 'percent':
       return (
         <div className="relative">
-          {field.type === 'currency' && <span className="pointer-events-none absolute top-1.5 left-3 text-sm text-slate-400">$</span>}
+          {symbol && <span className="pointer-events-none absolute top-1.5 left-3 text-sm text-slate-400">{symbol}</span>}
           <input
             id={id}
             type="number"
             inputMode="decimal"
             step={field.precision === 0 ? 1 : 'any'}
-            className={cx(cls, field.type === 'currency' && 'pl-6', field.type === 'percent' && 'pr-7')}
+            className={cx(cls, symbol && (symbol.length > 1 ? 'pl-12' : 'pl-7'), field.type === 'percent' && 'pr-7')}
             value={str}
             onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
           />

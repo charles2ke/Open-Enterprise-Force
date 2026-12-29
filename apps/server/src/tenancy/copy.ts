@@ -70,6 +70,7 @@ export const SANDBOX_COPY: Record<Exclude<Table, NotCopied>, 'config' | 'data'> 
   posting_queue: 'data',
   posting_documents: 'data',
   posting_records: 'data',
+  currency_rates: 'config',
 };
 
 /** Primary-key order used to page through each table (default "id"). */
@@ -87,6 +88,7 @@ const ORDER: Partial<Record<Table, string>> = {
   posting_queue: 'record_id',
   posting_documents: 'record_id, kind',
   posting_records: 'record_id',
+  currency_rates: 'currency, start_date',
 };
 
 const BATCH = 200;

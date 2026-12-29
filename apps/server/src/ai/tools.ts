@@ -57,6 +57,7 @@ function dataOnlyText(value: string): string {
 /** Compact record representation for LLM context: non-empty fields with lookup names resolved. */
 export function summarizeRecord(rec: CrmRecord, def: ObjectDef | undefined, refs: RefMap): Record<string, unknown> {
   const out: Record<string, unknown> = { id: rec.id, object: rec.object, name: rec.name };
+  if (rec.currency) out.amounts_currency = rec.currency.code;
   if (rec.ownerId) out.owner = refs[rec.ownerId]?.name ?? rec.ownerId;
   for (const f of def?.fields ?? []) {
     const v = rec.fields[f.apiName];

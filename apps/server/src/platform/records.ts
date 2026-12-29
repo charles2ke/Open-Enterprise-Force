@@ -1,4 +1,7 @@
 import {
+  CURRENCY_DOCUMENTS,
+  CURRENCY_FIELD,
+  CURRENCY_LINES,
   type CrmRecord,
   type EditConflictDetails,
   evaluateExpression,
@@ -24,6 +27,7 @@ import { AppError, badRequest, chunk, clamp, forbidden, newId, notFound, nowIso,
 import { indexContactPoints, touchesContactPoints } from './contact-points.ts';
 import type { EventBus, RecordChangeEvent } from './events.ts';
 import { relatedListOptions } from './layouts.ts';
+import { currencyDate, currencyDocument, currencyOf, inCurrencySql, rateOn } from './currency.ts';
 import { isComputedField, type MetadataService } from './metadata.ts';
 import { assertCanCreate, assertCanReadObject, canChangeOwner, canSeeField, fieldAccessOf, objectPermission, type Principal } from './principal.ts';
 import { type BuildContext, fieldExpr, filterSql, searchTermsSql, sortSql } from './query-builder.ts';
@@ -362,7 +366,55 @@ export class RecordService {
     if (!rec || !def) throw notFound('Record not found');
     const access = await this.recordAccess(principal, def, rec.id);
     if (!access.read) throw notFound('Record not found');
-    return this.present(principal, rec, access);
+    return this.withCurrency(principal, def, this.present(principal, rec, access));
+  }
+
+  /** Adds the currency of their amounts to an object's records, where the principal may see it. */
+  private async withCurrencies(principal: Principal, def: ObjectDef, records: CrmRecord[]): Promise<CrmRecord[]> {
+    const document = currencyDocument(this.metadata, def.apiName);
+    if (!document || !records.length) return records;
+    if (!canSeeField(principal, document, this.metadata.field(document, CURRENCY_FIELD)!)) return records;
+    const { currencies } = this.metadata;
+    const parents = new Map<string, CrmRecord>();
+    if (document !== def.apiName) {
+      const ids = [...new Set(records.map((r) => r.fields[document]).filter((v): v is string => typeof v === 'string'))];
+      for (const part of chunk(ids, 200)) {
+        const rows = await this.db.all<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id IN (${placeholders(part.length)})`, part);
+        for (const row of rows) parents.set(row.id, rowToRecord(row));
+      }
+    }
+    return records.map((rec) => {
+      const doc = document === def.apiName ? rec : parents.get(String(rec.fields[document]));
+      if (!doc) return rec;
+      const code = currencyOf(currencies, doc);
+      return { ...rec, currency: { code, rate: rateOn(currencies, code, currencyDate(document, doc)) } };
+    });
+  }
+
+  private async withCurrency(principal: Principal, def: ObjectDef, record: CrmRecord): Promise<CrmRecord> {
+    return (await this.withCurrencies(principal, def, [record]))[0]!;
+  }
+
+  /** The currency a record's amounts are in; records without one of their own use the corporate currency. */
+  private async currencyFor(db: Db, rec: CrmRecord): Promise<string> {
+    const document = currencyDocument(this.metadata, rec.object);
+    const parent = document && document !== rec.object ? rec.fields[document] : null;
+    const doc = document === rec.object ? rec : typeof parent === 'string' ? await this.getRaw(parent, db) : undefined;
+    return currencyOf(this.metadata.currencies, doc);
+  }
+
+  /** New documents without a currency take it from the document they are for, else the corporate currency. */
+  private async defaultCurrency(def: ObjectDef, values: RecordData): Promise<void> {
+    if (currencyDocument(this.metadata, def.apiName) !== def.apiName || !isBlank(values[CURRENCY_FIELD])) return;
+    let code = this.metadata.currencies.corporate;
+    for (const field of CURRENCY_DOCUMENTS[def.apiName]!.from) {
+      const id = values[field];
+      const from = typeof id === 'string' ? await this.getRaw(id) : undefined;
+      if (!from) continue;
+      code = currencyOf(this.metadata.currencies, from);
+      break;
+    }
+    values[CURRENCY_FIELD] = code;
   }
 
   /** Removes the fields the principal may not see (field-level security). */
@@ -435,7 +487,8 @@ export class RecordService {
        FROM records WHERE ${where.sql} ORDER BY ${order} LIMIT ? OFFSET ?`,
       [...edit.params, ...del.params, ...where.params, pageSize, (page - 1) * pageSize],
     );
-    const records = rows.map((r) => this.present(principal, rowToRecord(r), { edit: !!Number(r.can_edit), delete: !!Number(r.can_delete) }));
+    const presented = rows.map((r) => this.present(principal, rowToRecord(r), { edit: !!Number(r.can_edit), delete: !!Number(r.can_delete) }));
+    const records = await this.withCurrencies(principal, def, presented);
     return { records, total: Number(total?.c ?? 0), page, pageSize, refs: await this.resolveRefs(principal, records) };
   }
 
@@ -867,6 +920,7 @@ export class RecordService {
       if (f.required && !isComputedField(f) && isBlank(values[f.apiName])) throw badRequest(`${f.label} is required`, { field: f.apiName });
     }
     await this.validateReferences(def, values, null);
+    await this.defaultCurrency(def, values);
     if (ownerId) await this.assertOwner(ownerId);
     const owner = ownerId ?? principal.userId ?? (await this.users.defaultOwnerId());
     const now = opts.timestamp ?? nowIso();
@@ -901,7 +955,7 @@ export class RecordService {
 
   /** Re-checks access after a write: automations may have changed the owner or fields that sharing rules match. */
   private async presentCurrent(principal: Principal, def: ObjectDef, rec: CrmRecord): Promise<CrmRecord> {
-    return this.present(principal, rec, await this.recordAccess(principal, def, rec.id));
+    return this.withCurrency(principal, def, this.present(principal, rec, await this.recordAccess(principal, def, rec.id)));
   }
 
   async update(principal: Principal, object: string, id: string, input: RecordData, opts: WriteOptions = {}): Promise<CrmRecord> {
@@ -968,7 +1022,7 @@ export class RecordService {
     const changed = new Set<string>();
     for (const k of new Set([...Object.keys(current.fields), ...Object.keys(fields)])) if (!same(current.fields[k], fields[k])) changed.add(k);
     if (newOwner !== current.ownerId) changed.add('owner_id');
-    if (!changed.size) return this.present(principal, current, access);
+    if (!changed.size) return this.withCurrency(principal, def, this.present(principal, current, access));
     if ([...changed].some((k) => k !== 'owner_id' && k !== 'memo' && def.fields.some((f) => f.apiName === k && !f.isCustom && !isComputedField(f)))) {
       await this.assertNotPosted(this.db, object, id, 'changed');
     }
@@ -1015,6 +1069,7 @@ export class RecordService {
       if (!result.changes) return false;
       if (history.length) await this.writeHistory(tx, record, 'updated', history, principal, record.updatedAt);
       if (touchesContactPoints(def, changed)) await indexContactPoints(tx, def, id, fields);
+      await this.currencyChanged(tx, object, id, changed);
       await this.refreshRollups(tx, object, [current.fields, fields]);
       await this.onWrite?.(tx, object, id, current.fields, fields);
       return true;
@@ -1173,19 +1228,34 @@ export class RecordService {
     for (const [parentObject, ids] of targets) for (const pid of ids) await this.recomputeParent(tx, parentObject, pid, depth);
   }
 
+  /** Converts roll-ups on and through a document again when its currency, or the date of its rate, changed. */
+  private async currencyChanged(tx: Db, object: string, id: string, changed: Set<string>): Promise<void> {
+    if (currencyDocument(this.metadata, object) !== object) return;
+    const code = changed.has(CURRENCY_FIELD);
+    if (code) await this.recomputeParent(tx, object, id, 0);
+    if (!code && !changed.has(CURRENCY_DOCUMENTS[object]!.date ?? '')) return;
+    for (const [line, document] of Object.entries(CURRENCY_LINES)) {
+      if (document !== object || !this.metadata.rollupsFromChild(line).some((r) => r.parent.apiName !== object)) continue;
+      const rows = await tx.all<{ data: unknown }>(`SELECT data FROM records WHERE object_api_name = ? AND ${jsonText(tx, document)} = ?`, [line, id]);
+      await this.refreshRollups(tx, line, rows.map((r) => parseJson<RecordData>(r.data, {})));
+    }
+  }
+
   private async recomputeParent(tx: Db, parentObject: string, parentId: string, depth: number): Promise<void> {
     if (parentObject === 'journal_entry') await this.lockJournalEntries(tx, [parentId]);
     const def = this.metadata.get(parentObject);
     const parent = await this.getRaw(parentId, tx);
     if (!def || !parent || parent.object !== parentObject) return;
     const values: RecordData = { ...parent.fields };
+    const currency = this.metadata.currencies.enabled ? await this.currencyFor(tx, parent) : '';
     for (const f of def.fields) {
       if (f.type !== 'rollup' || !f.rollup) continue;
       const r = f.rollup;
       const childDef = this.metadata.get(r.childObject);
       if (!childDef) continue;
       const where = filterSql(this.ctx(null, childDef, tx), r.filter);
-      const agg = r.fn === 'count' ? 'COUNT(*)' : `${r.fn.toUpperCase()}(${fieldExpr(tx, childDef, r.field!).expr})`;
+      const amount = r.fn === 'count' ? null : fieldExpr(tx, childDef, r.field!);
+      const agg = amount ? `${r.fn.toUpperCase()}(${amount.field ? inCurrencySql(tx, this.metadata, r.childObject, amount.field, amount.expr, currency) : amount.expr})` : 'COUNT(*)';
       const row = await tx.get<{ v: number | string | null }>(
         `SELECT ${agg} AS v FROM records WHERE object_api_name = ? AND ${jsonText(tx, r.relationshipField, 'records.data')} = ? AND ${where.sql}`,
         [r.childObject, parentId, ...where.params],

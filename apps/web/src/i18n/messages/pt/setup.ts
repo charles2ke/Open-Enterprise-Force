@@ -19,6 +19,7 @@ export default {
     sso: 'Logon único',
     apps: 'Aplicativos',
     translations: 'Traduções',
+    currencies: 'Moedas',
     integrations: 'E-mail, agenda e telefone',
     emailTemplates: 'Modelos de e-mail',
     sharedInboxes: 'Caixas compartilhadas',

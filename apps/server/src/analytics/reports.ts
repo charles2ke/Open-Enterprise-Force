@@ -13,6 +13,7 @@ import {
   type ReportRow,
 } from '@titoforce/shared';
 import { type Db, parseJson } from '../db/database.ts';
+import { corporateSql } from '../platform/currency.ts';
 import type { MetadataService } from '../platform/metadata.ts';
 import { isNumericField } from '../platform/metadata.ts';
 import { canSeeField, type Principal } from '../platform/principal.ts';
@@ -86,13 +87,14 @@ export class AnalyticsService {
     const where = await this.records.buildWhere(principal, def, spec.filters ?? null);
     const metricField = spec.metric.fn === 'count' ? null : this.field(def, spec.metric.field!);
     if (metricField) this.assertVisible(principal, def, metricField);
-    const metricSql = metricField ? `${spec.metric.fn.toUpperCase()}(${fieldExpr(this.db, def, metricField.apiName).expr})` : 'COUNT(*)';
+    const metricSql = metricField ? `${spec.metric.fn.toUpperCase()}(${corporateSql(this.db, this.metadata, object, metricField, fieldExpr(this.db, def, metricField.apiName).expr)})` : 'COUNT(*)';
     const format: ReportResult['format'] = metricField && spec.metric.fn !== 'count' ? (numberFormat(metricField) ?? 'number') : 'number';
     const metricLabel = metricField ? `${{ sum: 'Sum', avg: 'Average', min: 'Min', max: 'Max', count: 'Count' }[spec.metric.fn]} of ${metricField.label}` : 'Record count';
 
+    const currency = format === 'currency' ? { currency: this.metadata.currencies.corporate } : {};
     const totalRow = await this.db.get<{ v: number | null }>(`SELECT ${metricSql} AS v FROM records WHERE ${where.sql}`, where.params);
     const total = Math.round(Number(totalRow?.v ?? 0) * 100) / 100;
-    if (!spec.groupBy) return { rows: [{ key: null, label: metricLabel, value: total }], total, metricLabel, format };
+    if (!spec.groupBy) return { rows: [{ key: null, label: metricLabel, value: total }], total, metricLabel, format, ...currency };
 
     const gf = this.field(def, spec.groupBy.field);
     this.assertVisible(principal, def, gf);
@@ -141,7 +143,7 @@ export class AnalyticsService {
     } else if (isDate) out.sort((a, b) => (a.key ?? '').localeCompare(b.key ?? ''));
     else out.sort((a, b) => b.value - a.value);
     if (spec.limit && spec.limit > 0 && !(deferLabelLimit && sort === 'label')) out = out.slice(0, spec.limit);
-    return { rows: out, total, metricLabel, format };
+    return { rows: out, total, metricLabel, format, ...currency };
   }
 
   // ---------- reports ----------

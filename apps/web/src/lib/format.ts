@@ -1,4 +1,4 @@
-import { type CrmRecord, type FieldDef, type FieldType, numberFormat, type ObjectDef, type RefMap } from '@titoforce/shared';
+import { amountCurrency, CURRENCY_FIELD, type CrmRecord, type CurrencySettings, DEFAULT_CURRENCY, type FieldDef, type FieldType, numberFormat, type ObjectDef, type RefMap } from '@titoforce/shared';
 import { intlLocale, type MessageKey, t } from '../i18n/index.ts';
 
 type NumberKind = 'currency' | 'percent' | 'number';
@@ -70,21 +70,46 @@ function nf(opts: Intl.NumberFormatOptions): Intl.NumberFormat {
   return f;
 }
 
-export function formatNumber(n: number, kind: NumberKind = 'number', precision?: number): string {
+let currencies: CurrencySettings = DEFAULT_CURRENCY;
+
+/** Amounts are shown in the signed-in organization's currencies. */
+export function setCurrencies(settings: CurrencySettings): void {
+  currencies = settings;
+}
+
+/** The currency of a record's amounts, or null when the user may not see it (see amountCurrency). */
+export const recordCurrency = (object: string, record?: Pick<CrmRecord, 'currency'> | null): string | null => amountCurrency(currencies, object, record);
+
+/** The currency new values of a record are typed in: the one chosen in the form, for documents that have one. */
+export function inputCurrency(object: string, values: Record<string, unknown>): string | null {
+  const code = values[CURRENCY_FIELD];
+  return typeof code === 'string' && code && currencies.enabled ? code : recordCurrency(object);
+}
+
+export function currencySymbol(currency: string): string {
+  return (
+    nf({ style: 'currency', currency, currencyDisplay: 'narrowSymbol' })
+      .formatToParts(0)
+      .find((p) => p.type === 'currency')?.value ?? currency
+  );
+}
+
+/** `currency`: the corporate one unless given; null shows an amount in an unknown currency as a plain number. */
+export function formatNumber(n: number, kind: NumberKind = 'number', precision?: number, currency: string | null = currencies.corporate): string {
   if (!Number.isFinite(n)) return '';
   const digits = precision ?? (Number.isInteger(n) ? 0 : 2);
-  if (kind === 'currency') return nf({ style: 'currency', currency: 'USD', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n);
+  if (kind === 'currency') return nf({ ...(currency && { style: 'currency', currency }), minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n);
   if (kind === 'percent') return `${nf({ maximumFractionDigits: precision ?? 1 }).format(n)}%`;
   return nf({ maximumFractionDigits: precision ?? 2 }).format(n);
 }
 
-/** Short form for KPIs and chart axes: $1.2M, 45%, 12.3K. */
+/** Short form for KPIs and chart axes: $1.2M, 45%, 12.3K. Amounts are in the corporate currency. */
 export function formatCompact(n: number, kind: NumberKind = 'number'): string {
   if (!Number.isFinite(n)) return '';
   if (kind === 'percent') return `${nf({ maximumFractionDigits: 1 }).format(n)}%`;
   const maximumFractionDigits = Math.abs(n) >= 1000 ? 1 : 0;
   // The currency style places the symbol and sign where the locale expects them ("$1.2M", "1,2 M US$", "-$1.2M").
-  if (kind === 'currency') return nf({ style: 'currency', currency: 'USD', notation: 'compact', minimumFractionDigits: 0, maximumFractionDigits }).format(n);
+  if (kind === 'currency') return nf({ style: 'currency', currency: currencies.corporate, notation: 'compact', minimumFractionDigits: 0, maximumFractionDigits }).format(n);
   return nf({ notation: 'compact', maximumFractionDigits }).format(n);
 }
 
@@ -146,11 +171,11 @@ export function optionLabel(f: Pick<FieldDef, 'options'> | undefined, value: unk
 }
 
 /** Plain-text rendering of a field value. */
-export function formatValue(f: FieldDef | undefined, v: unknown, refs?: RefMap): string {
+export function formatValue(f: FieldDef | undefined, v: unknown, refs?: RefMap, currency?: string | null): string {
   if (v === null || v === undefined || v === '') return '';
   if (!f) return Array.isArray(v) ? v.join(', ') : String(v);
   const kind = numberFormat(f);
-  if (kind && typeof v === 'number') return formatNumber(v, kind, f.precision);
+  if (kind && typeof v === 'number') return formatNumber(v, kind, f.precision, currency);
   const type = f.type === 'formula' ? (f.formulaType ?? 'text') : f.type;
   switch (type) {
     case 'date':

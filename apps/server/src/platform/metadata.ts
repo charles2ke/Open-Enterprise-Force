@@ -2,6 +2,7 @@ import {
   API_NAME_RE,
   ExpressionError,
   expressionIdentifiers,
+  DEFAULT_CURRENCY,
   FIELD_TYPES,
   type FieldDef,
   type FormulaResultType,
@@ -12,6 +13,7 @@ import {
 } from '@titoforce/shared';
 import { type Db, parseJson } from '../db/database.ts';
 import { badRequest, conflict, notFound, nowIso } from '../util.ts';
+import { type Currencies, loadCurrencies } from './currency.ts';
 import { deleteTranslations } from './translations.ts';
 
 const FORMULA_TYPES: FormulaResultType[] = ['number', 'currency', 'percent', 'text', 'date', 'checkbox'];
@@ -36,6 +38,8 @@ type ObjectInput = Omit<ObjectDef, 'fields' | 'createdAt' | 'updatedAt'>;
 export class MetadataService {
   private db: Db;
   private cache = new Map<string, ObjectDef>();
+  /** Kept with the definitions, which every service working with amounts already has. */
+  currencies: Currencies = { ...DEFAULT_CURRENCY, rates: [] };
   /** The latest load that started, and the latest one whose result is in the cache. */
   private started = 0;
   private loaded = 0;
@@ -63,9 +67,11 @@ export class MetadataService {
     const fields = await this.db.all<{ object_api_name: string; definition: string; sort_order: number }>(
       'SELECT * FROM fields ORDER BY object_api_name, sort_order',
     );
+    const currencies = await loadCurrencies(this.db);
     // A load that started later has already stored a newer state.
     if (run < this.loaded) return;
     this.loaded = run;
+    this.currencies = currencies;
     this.cache.clear();
     for (const o of objects) {
       const def = parseJson<ObjectInput>(o.definition, {} as ObjectInput);

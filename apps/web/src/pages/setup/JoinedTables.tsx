@@ -10,6 +10,7 @@ import { FieldValue } from '../../components/FieldValue.tsx';
 import { completeFilter, FilterEditor } from '../../components/FilterEditor.tsx';
 import { Badge, Button, Card, EmptyState, ErrorBanner, FormField, IconButton, Loading, PageHeader, Pagination, Spinner } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
+import { recordCurrency } from '../../lib/format.ts';
 import { useDebounced, useObjects } from '../../lib/hooks.ts';
 
 const KEY = ['joined-tables'];
@@ -118,7 +119,7 @@ export function ResultTable({ result, onPage }: { result: JoinedTableResult; onP
               <tr key={`${Object.values(r.ids).join('|')}-${i}`} className="hover:bg-slate-50/70">
                 {result.columns.map((c) => (
                   <td key={c.key} className="max-w-xs truncate px-4 py-2">
-                    <FieldValue field={c.field} value={r.values[c.key]} refs={result.refs} />
+                    <FieldValue field={c.field} value={r.values[c.key]} refs={result.refs} currency={recordCurrency(c.object)} />
                   </td>
                 ))}
               </tr>

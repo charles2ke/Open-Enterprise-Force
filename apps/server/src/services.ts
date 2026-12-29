@@ -22,6 +22,7 @@ import { EventBus, JobQueue } from './platform/events.ts';
 import { assertObjectChangeAllowed } from './platform/field-security.ts';
 import { GraphqlService } from './platform/graphql.ts';
 import { LayoutService } from './platform/layouts.ts';
+import { CurrencyService } from './platform/currency.ts';
 import { MetadataService } from './platform/metadata.ts';
 import { MfaService } from './platform/mfa.ts';
 import { NotificationService } from './platform/notifications.ts';
@@ -45,6 +46,7 @@ export interface Services {
   events: EventBus;
   jobs: JobQueue;
   metadata: MetadataService;
+  currency: CurrencyService;
   users: UserService;
   secrets: SecretBox;
   challenges: ChallengeStore;
@@ -168,6 +170,10 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   users.onSearchFieldsChanged = async (objects) => {
     for (const object of objects) if (metadata.get(object)) await records.reindexSearch(object);
   };
+  const currency = new CurrencyService(db, metadata, users);
+  currency.recalculate = async (objects) => {
+    for (const object of objects) await records.recalculateObject(object);
+  };
   const executor = new ActionExecutor(records, metadata, users, notifications, jobs);
   if (opts.fetchImpl) executor.fetchImpl = opts.fetchImpl;
   const automations = new AutomationService(db, metadata, executor, events);
@@ -196,6 +202,10 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   translations.onChange = configurationSaved;
   joinedTables.onChange = () => {
     graphql.invalidate();
+    bus.publish({ kind: 'config' });
+  };
+  currency.onAutomationsChanged = () => {
+    automations.invalidate();
     bus.publish({ kind: 'config' });
   };
   automations.onChange = () => bus.publish({ kind: 'config' });
@@ -248,6 +258,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
     events,
     jobs,
     metadata,
+    currency,
     users,
     secrets,
     challenges,

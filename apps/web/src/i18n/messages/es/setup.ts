@@ -19,6 +19,7 @@ export default {
     sso: 'Inicio de sesión único',
     apps: 'Aplicaciones',
     translations: 'Traducciones',
+    currencies: 'Monedas',
     integrations: 'Correo, calendario y teléfono',
     emailTemplates: 'Plantillas de correo',
     sharedInboxes: 'Bandejas compartidas',
