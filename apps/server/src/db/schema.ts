@@ -666,6 +666,9 @@ const MIGRATIONS: Migration[] = [
       'ALTER TABLE lead_conversion_claims ADD COLUMN token TEXT',
       'ALTER TABLE lead_conversion_claims ADD COLUMN claimed_at TEXT',
       `ALTER TABLE lead_conversion_claims ADD COLUMN created ${json}`,
+      // Rules for new conversations, and who was given the last one in turn.
+      `ALTER TABLE shared_inboxes ADD COLUMN assignment ${json}`,
+      'ALTER TABLE shared_inboxes ADD COLUMN last_assigned_id TEXT',
     ],
   },
 ];

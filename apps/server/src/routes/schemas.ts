@@ -377,6 +377,13 @@ const sharedInboxFields = {
   ownerId: id,
   unmatched: z.enum(['lead', 'case']),
   memberIds: z.array(id).max(200),
+  assignment: z
+    .object({
+      rules: z.array(z.object({ sender: z.string().max(254), keyword: z.string().max(200), assigneeId: id.nullable() })).max(50),
+      fallback: z.enum(['none', 'round_robin']),
+      includeOwner: z.boolean(),
+    })
+    .optional(),
 };
 export const sharedInbox = z.object(sharedInboxFields);
 export const createSharedInbox = z.object({ ...sharedInboxFields, accountId: id });

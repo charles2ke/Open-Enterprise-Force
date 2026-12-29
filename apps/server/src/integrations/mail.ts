@@ -364,6 +364,7 @@ export class MailService {
       inReplyTo: m.inReplyTo,
       direction: m.direction,
       subject: m.subject,
+      text: m.text,
       from: m.from,
       to: m.to,
       cc: m.cc,

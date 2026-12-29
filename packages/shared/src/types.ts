@@ -1144,8 +1144,27 @@ export interface SharedInboxDTO extends SharedInboxRef {
   /** Senders matching no record become a lead or a case. */
   unmatched: 'lead' | 'case';
   members: { id: string; name: string }[];
+  assignment: InboxAssignment;
   openConversations: number;
   createdAt: string;
+}
+
+/** Who gets an inbox's new conversations: the first rule that matches decides, then `fallback`. */
+export interface InboxAssignment {
+  rules: InboxAssignmentRule[];
+  fallback: 'none' | 'round_robin';
+  /** Whether the inbox's owner takes turns too (the members always do). */
+  includeOwner: boolean;
+}
+
+/** Matches when the email meets every condition given. */
+export interface InboxAssignmentRule {
+  /** An address (ann@acme.com) or a domain (acme.com, including its subdomains). */
+  sender: string;
+  /** Words the subject or the message contains, in any case. */
+  keyword: string;
+  /** The owner or a member; null: whose turn it is. */
+  assigneeId: string | null;
 }
 
 export interface SharedInboxInput {
@@ -1153,6 +1172,8 @@ export interface SharedInboxInput {
   ownerId: string;
   unmatched: 'lead' | 'case';
   memberIds: string[];
+  /** Kept as it is when omitted. */
+  assignment?: InboxAssignment;
 }
 
 export interface CreateSharedInboxRequest extends SharedInboxInput {

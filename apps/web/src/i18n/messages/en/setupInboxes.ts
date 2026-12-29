@@ -40,6 +40,21 @@ export default {
   membersHelp: 'People who work in the inbox: they see its conversations, are told about new email assigned to them, and can reply from its address.',
   filterMembers: 'Filter people',
   noPeople: 'Nobody matches.',
+  assignment: 'Automatic assignment',
+  assignmentHelp: 'Rules are tried in order when a customer writes and nobody has the conversation yet; the first that matches decides. Email from before the inbox existed is not assigned.',
+  /** {number} is the rule's position, from 1. */
+  rule: 'Rule {number}',
+  ruleSender: 'Sender (address or domain)',
+  ruleKeyword: 'Subject or message contains',
+  ruleAssignee: 'Assign to',
+  ruleUp: 'Move rule {number} up',
+  ruleRemove: 'Remove rule {number}',
+  ruleAdd: 'Add rule',
+  fallback: 'New conversations',
+  fallbackElse: 'When no rule matches',
+  unassigned: 'Leave unassigned',
+  inTurn: 'Next person in turn',
+  includeOwner: 'The owner takes turns too',
   createNote: 'Email from the last 14 days is read again with these rules, so it can take a minute for conversations to appear.',
 
   /** Toasts; {name} is the inbox's name. */
