@@ -69,7 +69,7 @@ describe('formatted emails', () => {
     expect(parsed.attachments).toHaveLength(1);
     const [image] = parsed.attachments;
     expect([image!.mimeType, image!.disposition]).toEqual(['image/png', 'inline']);
-    expect(parsed.html).toContain(`src="cid:${image!.contentId!.replace(/[<>]/g, '')}"`);
+    expect(parsed.html).toContain(`src="cid:${image!.contentId!.replace(/[<>\"]/g, '')}"`);
     expect(Buffer.from(image!.content as ArrayBuffer).toString('base64')).toBe(PNG);
     // The record keeps the readable text.
     const activity = await s.records.get(await principal(s, 'james'), 'activity', result.activityId);
