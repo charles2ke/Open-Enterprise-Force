@@ -129,6 +129,7 @@ export class MessageBus {
       if (this.stopped) return void (await client.end());
       await client.query('SELECT pg_advisory_lock_shared($1)', [this.lockKey('process')]);
       this.handlers?.onResync();
+      this.publish({ kind: 'config' });
     } catch (err) {
       console.error('[bus] reconnecting failed', err);
       if (!this.client) this.retry();
