@@ -8,10 +8,7 @@ test('an administrator adds a currency and works with documents in it', async ({
   const headers = { 'x-tito-org': slug };
   const signup = await page.request.post('/api/signup', { data: { organization: slug, organizationName: 'Rhine Supplies', name: 'Lena Novak', email: 'lena@rhine.example', password: PASSWORD, demo: false } });
   expect(signup.ok(), await signup.text()).toBe(true);
-  await page.goto(`/login?org=${slug}`);
-  await page.getByLabel('Email').fill('lena@rhine.example');
-  await page.getByLabel('Password').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.goto(`/?org=${slug}`);
   await expect(page.getByRole('button', { name: 'User menu' })).toBeVisible();
 
   await page.goto('/setup/currencies');
@@ -55,7 +52,7 @@ test('an administrator adds a currency and works with documents in it', async ({
 
   // The board shows each deal in its currency and adds them up in the corporate one.
   await page.goto('/o/opportunity');
-  await page.getByRole('button', { name: 'Kanban' }).click();
+  await page.getByRole('radio', { name: 'Kanban' }).click();
   await expect(page.getByText('€1,000').first()).toBeVisible();
   await expect(page.getByText('$1.4K')).toBeVisible();
   await snap(page, '26c-kanban-currencies');
