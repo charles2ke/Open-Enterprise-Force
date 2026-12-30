@@ -112,6 +112,48 @@ describe('general ledger posting', () => {
     await reconciles();
   });
 
+  it('retains the cancellation date when posting is disabled', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2031-01-30T12:00:00Z'));
+      const inv = await invoice({ name: 'INV-DISABLED-DELETE', status: 'Sent' }, 10);
+      await s.posting.configure(admin, { enabled: false });
+      vi.setSystemTime(new Date('2031-01-31T12:00:00Z'));
+      await s.records.delete(admin, 'invoice', inv.id);
+      vi.setSystemTime(new Date('2031-02-01T12:00:00Z'));
+      await s.posting.configure(admin, { enabled: true });
+      expect((await ledger(inv.id)).entries.find((e) => e.name.includes('(reversal)'))?.fields.entry_date).toBe('2031-01-31');
+      await reconciles();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the latest cancellation after a document is reissued before draining', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2031-01-30T12:00:00Z'));
+      const inv = await invoice({ name: 'INV-REISSUED-VOID', status: 'Sent' }, 10);
+      const drain = vi.spyOn(s.posting, 'drain').mockResolvedValue();
+      try {
+        vi.setSystemTime(new Date('2031-01-31T12:00:00Z'));
+        await s.records.update(benjamin, 'invoice', inv.id, { status: 'Void' });
+        vi.setSystemTime(new Date('2031-02-01T12:00:00Z'));
+        await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+        vi.setSystemTime(new Date('2031-02-02T12:00:00Z'));
+        await s.records.update(benjamin, 'invoice', inv.id, { status: 'Void' });
+      } finally {
+        drain.mockRestore();
+      }
+      vi.setSystemTime(new Date('2031-02-03T12:00:00Z'));
+      await s.posting.retry(admin);
+      expect((await ledger(inv.id)).entries.find((e) => e.name.includes('(reversal)'))?.fields.entry_date).toBe('2031-02-02');
+      await reconciles();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses a product's revenue account", async () => {
     const own = await s.records.create(admin, 'gl_account', { account_number: '4900', account_name: 'Special', account_type: 'Revenue', active: true });
     const product = await s.records.create(admin, 'product', { name: 'Special thing', list_price: 10, active: true, revenue_account: own.id });
@@ -282,6 +324,39 @@ describe('shipments', () => {
     const hand = async () => Number((await s.records.get(admin, 'inventory_item', item.id)).fields.on_hand ?? 0);
     return { product, item, order, hand };
   }
+
+  it('uses the cancellation date for delayed ledger and stock reversals', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2031-01-30T12:00:00Z'));
+      const { item, order, hand } = await stocked(10);
+      const shipment = await s.records.create(mateo, 'shipment', {
+        name: 'SHP-DELAYED-RETURN', sales_order: order.id, status: 'Shipped', ship_date: '2031-01-30',
+      });
+      const inv = await invoice({ name: 'INV-DELAYED-VOID', status: 'Sent' }, 10);
+      const drain = vi.spyOn(s.posting, 'drain').mockResolvedValue();
+      try {
+        vi.setSystemTime(new Date('2031-01-31T12:00:00Z'));
+        await s.records.update(benjamin, 'invoice', inv.id, { status: 'Void' });
+        await s.records.delete(admin, 'shipment', shipment.id);
+        vi.setSystemTime(new Date('2031-02-01T12:00:00Z'));
+        await s.records.update(benjamin, 'invoice', inv.id, { payment_terms: 'Net 60' });
+      } finally {
+        drain.mockRestore();
+      }
+      vi.setSystemTime(new Date('2031-02-01T12:00:00Z'));
+      await s.posting.retry(admin);
+
+      expect((await ledger(inv.id)).entries.find((e) => e.name.includes('(reversal)'))?.fields.entry_date).toBe('2031-01-31');
+      expect((await ledger(shipment.id)).entries.find((e) => e.name.includes('(reversal)'))?.fields.entry_date).toBe('2031-01-31');
+      const movements = await find('stock_movement', 'inventory_item', item.id);
+      expect(movements.find((m) => m.name === 'Return SHP-DELAYED-RETURN')?.fields.movement_date).toBe('2031-01-31');
+      expect(await hand()).toBe(10);
+      await reconciles();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('deduct stock once, post its cost and warn about low stock', async () => {
     const { item, order, hand } = await stocked(10, 5);

@@ -131,14 +131,7 @@ describe('record currency enrichment permissions', () => {
     }
   });
 
-  it.each(['object access', 'sharing access', 'field access'])('does not inherit currency from a parent hidden by %s', async (restriction) => {
-    const order = await s.records.create(admin, 'sales_order', {
-      name: `Restricted currency source ${restriction}`,
-      account: invoice.fields.account,
-      status: 'Confirmed',
-      order_date: '2025-02-10',
-      currency_code: 'EUR',
-    });
+  it.each(['object access', 'sharing access', 'field access'])('requires an explicit currency when the source is hidden by %s', async (restriction) => {
     const permissions = structuredClone(admin.permissions!);
     permissions.setup = false;
     if (restriction === 'object access') {
@@ -154,16 +147,86 @@ describe('record currency enrichment permissions', () => {
 
     const restrictedUser = restriction === 'sharing access' ? await principal(s, 'maria') : admin;
     const restricted: Principal = { ...restrictedUser, permissions };
-    const created = await s.records.create(restricted, 'invoice', {
-      name: 'Invoice with hidden currency source',
-      account: invoice.fields.account,
-      status: 'Draft',
-      invoice_date: '2025-02-10',
-      sales_order: order.id,
-    });
+    for (const sourceCurrency of ['USD', 'EUR']) {
+      const order = await s.records.create(admin, 'sales_order', {
+        name: `Restricted currency source ${restriction} ${sourceCurrency}`,
+        account: invoice.fields.account,
+        status: 'Confirmed',
+        order_date: '2025-02-10',
+        currency_code: sourceCurrency,
+      });
+      const input = {
+        name: 'Invoice with hidden currency source',
+        account: invoice.fields.account,
+        status: 'Draft',
+        invoice_date: '2025-02-10',
+        sales_order: order.id,
+      };
+      const id = s.records.newRecordId('invoice');
+      await expect(s.records.create(restricted, 'invoice', input, { id })).rejects.toMatchObject({
+        status: 400,
+        code: 'bad_request',
+        message: 'Choose a currency for this document',
+        details: { field: 'currency_code' },
+      });
+      expect(await s.records.getRaw(id)).toBeUndefined();
+      await expect(s.records.create(restricted, 'invoice', { ...input, currency_code: null })).rejects.toThrow('Choose a currency for this document');
 
-    expect((await s.records.getRaw(created.id))!.fields.currency_code).toBe('USD');
-    expect(created.currency?.code).not.toBe('EUR');
+      for (const explicitCurrency of ['USD', 'EUR']) {
+        const created = await s.records.create(restricted, 'invoice', {
+          ...input,
+          name: `${input.name} ${restriction} ${sourceCurrency} ${explicitCurrency}`,
+          currency_code: explicitCurrency,
+        });
+        expect((await s.records.getRaw(created.id))!.fields.currency_code).toBe(explicitCurrency);
+      }
+      await expect(s.records.create(restricted, 'invoice', { ...input, currency_code: 'GBP' })).rejects.toThrow('not a valid value');
+    }
+  });
+
+  it('does not allow setting an explicit destination currency without field edit access', async () => {
+    const order = await s.records.create(admin, 'sales_order', {
+      name: 'Hidden source with restricted destination',
+      account: invoice.fields.account,
+      status: 'Confirmed',
+      order_date: '2025-02-10',
+      currency_code: 'EUR',
+    });
+    const permissions = structuredClone(admin.permissions!);
+    permissions.setup = false;
+    permissions.fields = {
+      ...permissions.fields,
+      sales_order: { ...permissions.fields?.sales_order, currency_code: 'none' },
+      invoice: { ...permissions.fields?.invoice, currency_code: 'read' },
+    };
+    const restricted: Principal = { ...admin, permissions };
+    const input = { name: 'Restricted destination', account: invoice.fields.account, status: 'Draft', invoice_date: '2025-02-10', sales_order: order.id };
+    await expect(s.records.create(restricted, 'invoice', input)).rejects.toThrow('Choose a currency for this document');
+    await expect(s.records.create(restricted, 'invoice', { ...input, currency_code: 'USD' })).rejects.toThrow('You cannot set Currency');
+  });
+
+  it('does not treat a configured default as an explicit currency for a hidden source', async () => {
+    const order = await s.records.create(admin, 'sales_order', {
+      name: 'Hidden source with destination default',
+      account: invoice.fields.account,
+      status: 'Confirmed',
+      order_date: '2025-02-10',
+      currency_code: 'EUR',
+    });
+    const permissions = structuredClone(admin.permissions!);
+    permissions.setup = false;
+    permissions.fields = { ...permissions.fields, sales_order: { ...permissions.fields?.sales_order, currency_code: 'none' } };
+    const restricted: Principal = { ...admin, permissions };
+    const input = { name: 'Invoice with destination default', account: invoice.fields.account, status: 'Draft', invoice_date: '2025-02-10', sales_order: order.id };
+    const original = s.metadata.field('invoice', 'currency_code')!.defaultValue;
+    try {
+      await s.metadata.updateField('invoice', 'currency_code', { defaultValue: 'USD' });
+      await expect(s.records.create(restricted, 'invoice', input)).rejects.toThrow('Choose a currency for this document');
+      const created = await s.records.create(restricted, 'invoice', { ...input, currency_code: 'EUR' });
+      expect(created.fields.currency_code).toBe('EUR');
+    } finally {
+      await s.metadata.updateField('invoice', 'currency_code', { defaultValue: original });
+    }
   });
 
   it('inherits currency from a readable parent', async () => {

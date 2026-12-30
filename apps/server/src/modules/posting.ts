@@ -60,6 +60,7 @@ interface LedgerState {
   version: number;
   /** The rate the document was posted with. It stays when rates are edited, as long as its currency and date do. */
   rate?: BookedRate;
+  cancellationDate?: string;
 }
 
 interface BookedRate {
@@ -90,6 +91,7 @@ interface QueueRow {
   object_api_name: string;
   token: string;
   attempts: number;
+  cancellation_date: string | null;
 }
 
 interface DocumentRow {
@@ -183,7 +185,11 @@ export class PostingService {
   }
 
   private async enqueueWrite(tx: Db, object: string, id: string, before: RecordData | null, after: RecordData | null): Promise<void> {
-    if (DOCUMENTS.includes(object) && this.standard(object)) await this.enqueue(tx, object, id);
+    if (DOCUMENTS.includes(object) && this.standard(object)) {
+      const wasIssued = !!before && isIssued({ object, fields: before });
+      const issued = !!after && isIssued({ object, fields: after });
+      await this.enqueue(tx, object, id, issued ? null : wasIssued ? today() : undefined);
+    }
     if (object === 'payment' && this.standard(object) && this.metadata.currencies.enabled) {
       // Payments of one document share its rounding: together they clear exactly what it posted.
       for (const field of ['invoice', 'vendor_bill']) {
@@ -200,11 +206,12 @@ export class PostingService {
     for (const row of rows) await this.enqueue(tx, 'payment', row.id);
   }
 
-  private async enqueue(tx: Db, object: string, id: string): Promise<void> {
+  private async enqueue(tx: Db, object: string, id: string, cancellationDate?: string | null): Promise<void> {
     await tx.run(
-      `INSERT INTO posting_queue (record_id, object_api_name, token, created_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (record_id) DO UPDATE SET token = excluded.token, attempts = 0, error = NULL, retry_at = NULL`,
-      [id, object, newId('pq'), nowIso()],
+      `INSERT INTO posting_queue (record_id, object_api_name, token, created_at, cancellation_date) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (record_id) DO UPDATE SET token = excluded.token, attempts = 0, error = NULL, retry_at = NULL,
+       cancellation_date = ${cancellationDate === undefined ? 'posting_queue.cancellation_date' : 'excluded.cancellation_date'}`,
+      [id, object, newId('pq'), nowIso(), cancellationDate ?? null],
     );
   }
 
@@ -214,7 +221,7 @@ export class PostingService {
     for (;;) {
       // Payments last: they settle what the invoice or bill posted.
       const rows = await this.db.all<QueueRow>(
-        `SELECT record_id, object_api_name, token, attempts FROM posting_queue WHERE retry_at IS NULL OR retry_at <= ?
+        `SELECT record_id, object_api_name, token, attempts, cancellation_date FROM posting_queue WHERE retry_at IS NULL OR retry_at <= ?
          ORDER BY CASE WHEN object_api_name = 'payment' THEN 1 ELSE 0 END, created_at, record_id LIMIT 100`,
         [nowIso()],
       );
@@ -244,7 +251,7 @@ export class PostingService {
   private async post(tx: Db, queued: QueueRow, after: AfterCommit): Promise<void> {
     const lock = tx.dialect === 'postgres' ? ' FOR UPDATE' : '';
     // Whoever holds the row posts the document; everyone else finds it gone.
-    const row = await tx.get<QueueRow>(`SELECT record_id, object_api_name, token, attempts FROM posting_queue WHERE record_id = ?${lock}`, [queued.record_id]);
+    const row = await tx.get<QueueRow>(`SELECT record_id, object_api_name, token, attempts, cancellation_date FROM posting_queue WHERE record_id = ?${lock}`, [queued.record_id]);
     if (!row) return;
     const buffer = new EventBus();
     buffer.on(async (e) => {
@@ -253,7 +260,7 @@ export class PostingService {
     const records = new RecordService(tx, this.metadata, this.users, this.sharing, buffer);
     records.writesPostings = true;
     const doc = (await records.getRaw(row.record_id)) ?? null;
-    const run = { tx, records, id: row.record_id, object: row.object_api_name, doc, after };
+    const run = { tx, records, id: row.record_id, object: row.object_api_name, doc, after, cancellationDate: row.cancellation_date };
     if (row.object_api_name === 'shipment') await this.postStock(run);
     await this.postLedger(run);
     await tx.run('DELETE FROM posting_queue WHERE record_id = ?', [row.record_id]);
@@ -291,7 +298,7 @@ export class PostingService {
 
   // ---------- stock ----------
 
-  private async postStock({ tx, records, id, object, doc, after }: PostingRun): Promise<void> {
+  private async postStock({ tx, records, id, object, doc, after, cancellationDate }: PostingRun): Promise<void> {
     if (!this.standard('shipment', 'sales_order', 'sales_order_line', 'inventory_item', 'stock_movement')) return;
     const { excluded, state } = await this.state<StockState>(tx, id, 'stock');
     const shipped = !!doc && SHIPPED.includes(String(doc.fields.status));
@@ -353,7 +360,7 @@ export class PostingService {
 
     if (state?.key && !state.manual) {
       await lockItems(state.moves.map((m) => m.item));
-      const correctionDate = key ? state.date : later(today(), state.date);
+      const correctionDate = key ? state.date : later(cancellationDate ?? today(), state.date);
       for (const m of state.moves) if (await records.getRaw(m.item)) await move(m.item, 'Return', m.quantity, correctionDate);
     }
     const next: StockState = { name, ownerId: doc?.ownerId ?? state?.ownerId ?? null, key, date, moves: [], manual: false };
@@ -426,11 +433,17 @@ export class PostingService {
 
   // ---------- general ledger ----------
 
-  private async postLedger({ tx, records, id, object, doc }: PostingRun): Promise<void> {
+  private async postLedger({ tx, records, id, object, doc, cancellationDate }: PostingRun): Promise<void> {
     const settings = await this.settings(tx);
-    if (!settings.enabled || !this.standard(...LEDGER)) return;
+    if (!this.standard(...LEDGER)) return;
     const { excluded, state } = await this.state<LedgerState>(tx, id, 'gl');
     const issued = !!doc && isIssued(doc);
+    if (!settings.enabled) {
+      if (state?.entry && ((issued && state.cancellationDate) || (!issued && cancellationDate))) {
+        await this.saveState(tx, id, 'gl', object, { ...state, cancellationDate: issued ? undefined : cancellationDate }, excluded);
+      }
+      return;
+    }
     if (excluded) {
       if (!issued) await this.forget(tx, id, 'gl');
       return;
@@ -473,7 +486,7 @@ export class PostingService {
     if (current) {
       const reversed = { ...current, lines: current.lines.map((l) => ({ ...l, amount: -l.amount })) };
       // A correction belongs to the original date; a cancellation happens when the document is voided or deleted.
-      await write(`${name}${suffix(version)} (reversal)`, reversed, issued ? current.date : later(today(), current.date), `Reversal of the posting for ${name}`);
+      await write(`${name}${suffix(version)} (reversal)`, reversed, issued ? current.date : later(cancellationDate ?? state?.cancellationDate ?? today(), current.date), `Reversal of the posting for ${name}`);
     }
     if (entry) await write(`${name}${suffix(version + 1)}`, entry, entry.date, `Posted automatically for ${name}`);
     await this.saveState(tx, id, 'gl', object, { name, ownerId, entry, version: entry ? version + 1 : version, rate } satisfies LedgerState);
@@ -707,6 +720,7 @@ interface PostingRun {
   object: string;
   doc: CrmRecord | null;
   after: AfterCommit;
+  cancellationDate: string | null;
 }
 
 /** Whether a document counts: drafts and void documents do not, and goods count once they are shipped. */

@@ -6,5 +6,6 @@ incompatible changes.
 
 ## Unreleased
 
+- Require an explicit currency when a new document's source currency is inaccessible.
 - Update workspace dependencies and add automated dependency/security checks.
 - Document contribution, deployment, and security reporting practices.

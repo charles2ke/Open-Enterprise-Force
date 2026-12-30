@@ -407,28 +407,31 @@ export class RecordService {
     return currencyOf(this.metadata.currencies, doc);
   }
 
-  /** New documents without a currency take it from the document they are for, else the corporate currency. */
-  private async defaultCurrency(principal: Principal, def: ObjectDef, values: RecordData): Promise<void> {
-    if (currencyDocument(this.metadata, def.apiName) !== def.apiName || !isBlank(values[CURRENCY_FIELD])) return;
+  /** New documents inherit a readable source's currency, or use corporate when there is no source. */
+  private async defaultCurrency(principal: Principal, def: ObjectDef, values: RecordData, input: RecordData): Promise<void> {
+    if (currencyDocument(this.metadata, def.apiName) !== def.apiName || !isBlank(input[CURRENCY_FIELD])) return;
+    const hasDefault = !isBlank(values[CURRENCY_FIELD]);
     let code = this.metadata.currencies.corporate;
     for (const field of CURRENCY_DOCUMENTS[def.apiName]!.from) {
       const id = values[field];
       if (typeof id !== 'string') continue;
       const currency = this.metadata.field(field, CURRENCY_FIELD);
       const sourceDef = this.metadata.get(field);
-      if (!sourceDef || !currency || !canSeeField(principal, field, currency)) break;
+      if (!sourceDef || !currency || !canSeeField(principal, field, currency)) {
+        throw badRequest('Choose a currency for this document', { field: CURRENCY_FIELD });
+      }
       const { read } = await this.accessScope(principal, sourceDef);
       const row = await this.db.get<RecordRow>(
         `SELECT ${COLUMNS} FROM records WHERE records.id = ? AND records.object_api_name = ? AND ${read.sql}`,
         [id, field, ...read.params],
       );
-      if (!row) break;
+      if (!row) throw badRequest('Choose a currency for this document', { field: CURRENCY_FIELD });
+      if (hasDefault) return;
       const from = rowToRecord(row);
-      if (from.object !== field) break;
       code = currencyOf(this.metadata.currencies, from);
       break;
     }
-    values[CURRENCY_FIELD] = code;
+    if (!hasDefault) values[CURRENCY_FIELD] = code;
   }
 
   private assertActiveCurrency(def: ObjectDef, values: RecordData): void {
@@ -945,7 +948,7 @@ export class RecordService {
       if (f.required && !isComputedField(f) && isBlank(values[f.apiName])) throw badRequest(`${f.label} is required`, { field: f.apiName });
     }
     await this.validateReferences(def, values, null);
-    await this.defaultCurrency(principal, def, values);
+    await this.defaultCurrency(principal, def, values, input);
     this.assertActiveCurrency(def, values);
     if (ownerId) await this.assertOwner(ownerId);
     const owner = ownerId ?? principal.userId ?? (await this.users.defaultOwnerId());

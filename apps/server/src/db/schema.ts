@@ -681,6 +681,10 @@ const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 10,
+    statements: () => ['ALTER TABLE posting_queue ADD COLUMN cancellation_date TEXT'],
+  },
 ];
 
 export type Migration = { version: number; statements: (jsonType: string, dialect: Dialect) => string[] };
