@@ -148,7 +148,7 @@ export function analyticsRoutes(app: FastifyInstance, s: Services): void {
   app.get('/api/finance', async (req) => s.finance.summary(principalOf(req)));
 
   const postingChanges = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } };
-  app.get('/api/finance/posting', async (req) => s.posting.status(principalOf(req)));
+  app.get('/api/finance/posting', postingChanges, async (req) => s.posting.status(principalOf(req)));
   app.put('/api/finance/posting', postingChanges, async (req) => s.posting.configure(principalOf(req), parse(schemas.postingSettings, req.body)));
   app.post('/api/finance/posting/retry', postingChanges, async (req) => s.posting.retry(principalOf(req)));
 }
