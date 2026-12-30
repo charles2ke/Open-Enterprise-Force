@@ -616,14 +616,14 @@ export class PostingService {
     const scopes = await Promise.all(
       DOCUMENTS.map(async (object) => {
         const def = this.metadata.get(object);
-        return def ? { object, read: (await this.records.accessScope(principal, def)).read } : null;
+        return def ? { object, readAll: objectPermission(principal, object).read === 'all', read: (await this.records.accessScope(principal, def)).read } : null;
       }),
     );
     const visible = scopes.filter((scope) => scope !== null);
     const failed = await this.db.all<{ record_id: string; object_api_name: string; error: string; name: string | null }>(
       `SELECT q.record_id, q.object_api_name, q.error, records.name FROM posting_queue q
-       JOIN records ON records.id = q.record_id AND records.object_api_name = q.object_api_name
-       WHERE q.error IS NOT NULL AND (${visible.map(({ read }) => `(q.object_api_name = ? AND (${read.sql}))`).join(' OR ') || '1 = 0'})
+       LEFT JOIN records ON records.id = q.record_id AND records.object_api_name = q.object_api_name
+       WHERE q.error IS NOT NULL AND (${visible.map(({ read, readAll }) => `(q.object_api_name = ? AND (${readAll ? '' : 'records.id IS NOT NULL AND '}(${read.sql})))`).join(' OR ') || '1 = 0'})
        ORDER BY q.created_at, q.record_id LIMIT 50`,
       visible.flatMap(({ object, read }) => [object, ...read.params]),
     );

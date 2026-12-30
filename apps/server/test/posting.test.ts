@@ -173,7 +173,10 @@ describe('general ledger posting', () => {
       }
       expect((await s.posting.status(noInvoices)).failed).toEqual([]);
       expect((await s.posting.status(restricted)).failed).toEqual([{ recordId: own.id, object: 'invoice', name: own.name, error: 'Failure for INV-FAIL-OWN' }]);
-      expect((await s.posting.status(admin)).failed.map((f) => f.recordId)).toEqual(expect.arrayContaining([own.id, other.id]));
+      const adminFailures = (await s.posting.status(admin)).failed;
+      expect(adminFailures).toHaveLength(50);
+      expect(adminFailures).toContainEqual({ recordId: missingIds[0], object: 'invoice', name: missingIds[0], error: 'Deleted secret' });
+      expect(adminFailures.map((f) => f.recordId)).not.toContain(own.id);
 
       const rule = await s.sharing.create({
         object: 'invoice', name: 'Share failed invoice', description: '', type: 'criteria', ownerRoles: [],
@@ -186,6 +189,59 @@ describe('general ledger posting', () => {
     } finally {
       if (ruleId) await s.sharing.delete(ruleId);
       for (const id of [...missingIds, own.id, other.id]) await s.db.run('DELETE FROM posting_queue WHERE record_id = ?', [id]);
+    }
+  });
+
+  it('reports failed reversals of deleted documents only with read-all access to their object', async () => {
+    const inv = await invoice({ name: 'INV-DELETED-FAIL', status: 'Sent' }, 10);
+    const own: Principal = {
+      ...benjamin,
+      permissions: {
+        ...benjamin.permissions!,
+        objects: { ...benjamin.permissions!.objects, invoice: { read: 'own', create: false, edit: 'none', delete: 'none' } },
+      },
+    };
+    const shared: Principal = { ...own, userId: mateo.userId, roleId: mateo.roleId };
+    const readAll: Principal = {
+      ...own,
+      permissions: { ...own.permissions!, objects: { ...own.permissions!.objects, invoice: { read: 'all', create: false, edit: 'none', delete: 'none' } } },
+    };
+    const noInvoices: Principal = {
+      ...own,
+      permissions: {
+        ...own.permissions!,
+        objects: {
+          ...own.permissions!.objects,
+          invoice: { read: 'none', create: false, edit: 'none', delete: 'none' },
+          vendor_bill: { read: 'all', create: false, edit: 'none', delete: 'none' },
+        },
+      },
+    };
+    const rule = await s.sharing.create({
+      object: 'invoice', name: 'Share deleted failure', description: '', type: 'criteria', ownerRoles: [],
+      criteria: { match: 'all', rules: [{ field: 'name', op: 'eq', value: inv.name }] },
+      shareWith: [shared.roleId!], access: 'read', active: true,
+    });
+    try {
+      await s.db.run("INSERT INTO posting_queue (record_id, object_api_name, token, created_at, error) VALUES (?, 'invoice', ?, '2001-01-01', 'Before deletion')", [inv.id, inv.id]);
+      expect((await s.posting.status(own)).failed.map((f) => f.recordId)).toContain(inv.id);
+      expect((await s.posting.status(shared)).failed.map((f) => f.recordId)).toContain(inv.id);
+      const spy = vi.spyOn(PostingService.prototype as unknown as { mark(): Promise<void> }, 'mark').mockRejectedValue(new Error('Reversal failed'));
+      try {
+        await s.records.delete(admin, 'invoice', inv.id);
+      } finally {
+        spy.mockRestore();
+      }
+      const failure = { recordId: inv.id, object: 'invoice', name: inv.id, error: 'Reversal failed' };
+      expect(await s.posting.status(readAll)).toMatchObject({ pending: 1, failed: [failure] });
+      expect((await s.posting.status(admin)).failed).toEqual([failure]);
+      for (const principal of [own, shared, noInvoices]) expect((await s.posting.status(principal)).failed).toEqual([]);
+      await s.posting.retry(admin);
+      expect((await ledger(inv.id)).net).toEqual({});
+      await reconciles();
+    } finally {
+      await s.sharing.delete(rule.id);
+      await s.db.run('DELETE FROM posting_queue WHERE record_id = ?', [inv.id]);
     }
   });
 
