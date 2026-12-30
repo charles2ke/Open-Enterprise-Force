@@ -21,7 +21,11 @@ export function emailToolRoutes(app: FastifyInstance, s: Services): void {
     return template;
   });
 
-  app.put('/api/email-templates/:id', { ...changes, bodyLimit: HTML_LIMIT }, async (req) => s.integrations.templates.update(principalOf(req), params(req).id!, parse(schemas.emailTemplate, req.body)));
+  app.put(
+    '/api/email-templates/:id',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, bodyLimit: HTML_LIMIT },
+    async (req) => s.integrations.templates.update(principalOf(req), params(req).id!, parse(schemas.emailTemplate, req.body)),
+  );
 
   app.delete('/api/email-templates/:id', changes, async (req) => {
     await s.integrations.templates.delete(principalOf(req), params(req).id!);
