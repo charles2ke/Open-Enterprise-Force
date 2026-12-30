@@ -1,5 +1,30 @@
 import { expect, test } from '@playwright/test';
+import type { ObjectDef } from '@titoforce/shared';
+import { inputCurrency, setCurrencies } from '../apps/web/src/lib/format.ts';
 import { PASSWORD, snap } from './helpers.ts';
+
+test('form currency overrides only use active document currencies', () => {
+  setCurrencies({ corporate: 'USD', active: ['USD', 'EUR'], enabled: true });
+  try {
+    const def = (apiName: string, isCustom = false, customField = false) => ({
+      apiName, isCustom, fields: [{ apiName: 'currency_code', type: 'text', label: 'Currency', isCustom: customField }],
+    }) as ObjectDef;
+    expect(inputCurrency(def('custom_item', true), { currency_code: 'internal' })).toBe('USD');
+    expect(inputCurrency(def('custom_item', true), { currency_code: 'EUR' })).toBe('USD');
+    expect(inputCurrency(def('invoice', true), { currency_code: 'EUR' })).toBe('USD');
+    expect(inputCurrency(def('invoice', false, true), { currency_code: 'EUR' })).toBe('USD');
+    expect(inputCurrency({ ...def('invoice'), fields: [] }, { currency_code: 'EUR' })).toBeNull();
+    expect(inputCurrency(def('invoice_line'), { currency_code: 'EUR' })).toBeNull();
+    expect(inputCurrency(def('invoice'), { currency_code: 'EUR' })).toBe('EUR');
+    expect(inputCurrency(def('invoice'), { currency_code: 'GBP' })).toBeNull();
+    expect(inputCurrency(def('invoice'), { currency_code: 'internal' })).toBeNull();
+    expect(inputCurrency(def('invoice'), {})).toBeNull();
+    setCurrencies({ corporate: 'USD', active: ['USD'], enabled: false });
+    expect(inputCurrency(def('invoice'), { currency_code: 'EUR' })).toBe('USD');
+  } finally {
+    setCurrencies({ corporate: 'USD', active: ['USD'], enabled: false });
+  }
+});
 
 // Several currencies can't be turned off again, so this runs in an organization of its own.
 test('an administrator adds a currency, refreshes rate changes across tabs, and works with documents in it', async ({ page }) => {
@@ -36,6 +61,20 @@ test('an administrator adds a currency, refreshes rate changes across tabs, and 
   const account = await create('account', { name: 'Kölner Werke' });
   const day = new Date().toISOString().slice(0, 10);
   await create('opportunity', { name: 'Dollar deal', account, stage: 'Prospecting', close_date: day, amount: 100 });
+
+  const customObject = await page.request.post('/api/objects', { headers, data: { label: 'Cost Note', pluralLabel: 'Cost Notes' } });
+  expect(customObject.ok(), await customObject.text()).toBe(true);
+  const { apiName: object } = (await customObject.json()) as { apiName: string };
+  for (const field of [{ label: 'Currency Code', type: 'text' }, { label: 'Cost', type: 'currency' }]) {
+    const response = await page.request.post(`/api/objects/${object}/fields`, { headers, data: field });
+    expect(response.ok(), await response.text()).toBe(true);
+  }
+  const custom = await create(object, { name: 'Internal cost', currency_code: 'internal', cost: 12 });
+  await page.goto(`/r/${custom}`);
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(page.getByRole('dialog').getByLabel('Currency Code')).toHaveValue('internal');
+  await expect(page.getByRole('dialog').getByText('$', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
 
   // The form names the currency chosen in it.
   await page.goto('/o/opportunity');

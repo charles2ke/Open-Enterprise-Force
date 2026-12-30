@@ -1,4 +1,4 @@
-import { amountCurrency, CURRENCY_FIELD, type CrmRecord, type CurrencySettings, DEFAULT_CURRENCY, type FieldDef, type FieldType, numberFormat, type ObjectDef, type RefMap } from '@titoforce/shared';
+import { amountCurrency, CURRENCY_DOCUMENTS, CURRENCY_FIELD, type CrmRecord, type CurrencySettings, DEFAULT_CURRENCY, type FieldDef, type FieldType, numberFormat, type ObjectDef, type RefMap } from '@titoforce/shared';
 import { intlLocale, type MessageKey, t } from '../i18n/index.ts';
 
 type NumberKind = 'currency' | 'percent' | 'number';
@@ -81,9 +81,16 @@ export function setCurrencies(settings: CurrencySettings): void {
 export const recordCurrency = (object: string, record?: Pick<CrmRecord, 'currency'> | null): string | null => amountCurrency(currencies, object, record);
 
 /** The currency new values of a record are typed in: the one chosen in the form, for documents that have one. */
-export function inputCurrency(object: string, values: Record<string, unknown>): string | null {
+export function inputCurrency(def: ObjectDef, values: Record<string, unknown>): string | null {
+  if (def.isCustom) return currencies.corporate;
+  const object = def.apiName;
+  if (Object.hasOwn(CURRENCY_DOCUMENTS, object)) {
+    const field = def.fields.find((f) => f.apiName === CURRENCY_FIELD);
+    if (!field) return recordCurrency(object);
+    if (field.isCustom) return currencies.corporate;
+  }
   const code = values[CURRENCY_FIELD];
-  return typeof code === 'string' && code && currencies.enabled ? code : recordCurrency(object);
+  return currencies.enabled && Object.hasOwn(CURRENCY_DOCUMENTS, object) && typeof code === 'string' && currencies.active.includes(code) ? code : recordCurrency(object);
 }
 
 export function currencySymbol(currency: string): string {
