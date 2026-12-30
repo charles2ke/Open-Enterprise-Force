@@ -137,6 +137,18 @@ describe('several currencies', () => {
     expect(await ledger(inv.id, payment.id)).toEqual({});
   });
 
+  it('reposts a payment when deleting its invoice clears the lookup', async () => {
+    const inv = await invoice({ name: 'INV-DETACHED', currency_code: 'EUR' }, 100);
+    const payment = await pay(inv, 100, '2025-03-05');
+    expect(await ledger(payment.id)).toEqual({ cash: 125, receivable: -120, fx: -5 });
+
+    await s.records.delete(admin, 'invoice', inv.id);
+
+    expect((await s.records.get(admin, 'payment', payment.id)).fields.invoice).toBeUndefined();
+    expect(await ledger(payment.id)).toEqual({ cash: 125, receivable: -125 });
+    expect((await s.posting.status(admin)).pending).toBe(0);
+  });
+
   it('keeps posted rates when a rate is edited, and recalculates roll-ups', async () => {
     const inv = await invoice({ name: 'INV-RATE', currency_code: 'EUR' }, 100);
     const payment = await pay(inv, 60, '2025-02-20', { currency_code: 'USD' });

@@ -1199,6 +1199,7 @@ export class RecordService {
           const { fields, name } = this.finalize(refObj, { ...fresh.fields, [field.apiName]: null }, { id: fresh.id, ownerId: fresh.ownerId, createdAt: fresh.createdAt, updatedAt: fresh.updatedAt });
           await tx.run('UPDATE records SET name = ?, data = ?, search_text = ? WHERE id = ?', [name, JSON.stringify(fields), this.searchText(refObj, name, fields), fresh.id]);
           await this.writeHistory(tx, fresh, 'updated', [{ field: field.apiName, from: fresh.fields[field.apiName], to: null }], principal, nowIso());
+          await this.onWrite?.(tx, fresh.object, fresh.id, fresh.fields, fields);
         }
         for (const part of chunk(current.ids, 200)) await tx.run(`DELETE FROM records WHERE id IN (${placeholders(part.length)})`, part);
         await this.writeHistory(tx, current.currentRoot, 'deleted', null, principal, nowIso());
