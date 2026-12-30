@@ -472,7 +472,7 @@ export class PostingService {
     if (current) {
       const reversed = { ...current, lines: current.lines.map((l) => ({ ...l, amount: -l.amount })) };
       // A correction belongs to the original date; a cancellation happens when the document is voided or deleted.
-      await write(`${name}${suffix(version)} (reversal)`, reversed, entry ? current.date : later(today(), current.date), `Reversal of the posting for ${name}`);
+      await write(`${name}${suffix(version)} (reversal)`, reversed, issued ? current.date : later(today(), current.date), `Reversal of the posting for ${name}`);
     }
     if (entry) await write(`${name}${suffix(version + 1)}`, entry, entry.date, `Posted automatically for ${name}`);
     await this.saveState(tx, id, 'gl', object, { name, ownerId, entry, version: entry ? version + 1 : version, rate } satisfies LedgerState);
