@@ -303,7 +303,8 @@ export class PostingService {
     const order = shipped && orderId ? await records.getRaw(orderId) : undefined;
     const warehouse = str(doc?.fields.warehouse) ?? str(order?.fields.warehouse);
     const key = shipped ? `${orderId}|${warehouse}` : null;
-    const date = str(doc?.fields.ship_date) ?? today();
+    // A missing ship date must not turn later edits into date corrections.
+    const date = str(doc?.fields.ship_date) ?? (state?.key ? state.date : today());
     const sameKey = key === (state?.key ?? null);
     const dateOnlyChange = !!key && sameKey && !!state && date !== state.date;
     if (sameKey && (!key || !dateOnlyChange)) return;
