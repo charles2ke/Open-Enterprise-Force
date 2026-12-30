@@ -437,7 +437,8 @@ export class PostingService {
     const rate = issued ? await this.rateFor(tx, doc, state) : undefined;
     const entry = rate ? await this.entryFor(tx, records, doc!, settings, rate) : null;
     const current = state?.entry ?? null;
-    if (sameEntry(entry, current)) return;
+    const sameRate = state?.rate?.currency === rate?.currency && state?.rate?.date === rate?.date && state?.rate?.rate === rate?.rate;
+    if (sameEntry(entry, current) && sameRate) return;
 
     const name = doc?.name ?? state?.name ?? 'Document';
     const ownerId = doc?.ownerId ?? state?.ownerId ?? null;
