@@ -353,7 +353,8 @@ export class PostingService {
 
     if (state?.key && !state.manual) {
       await lockItems(state.moves.map((m) => m.item));
-      for (const m of state.moves) if (await records.getRaw(m.item)) await move(m.item, 'Return', m.quantity, later(today(), state.date));
+      const correctionDate = key ? state.date : later(today(), state.date);
+      for (const m of state.moves) if (await records.getRaw(m.item)) await move(m.item, 'Return', m.quantity, correctionDate);
     }
     const next: StockState = { name, ownerId: doc?.ownerId ?? state?.ownerId ?? null, key, date, moves: [], manual: false };
     if (key) {
@@ -477,7 +478,7 @@ export class PostingService {
     if (entry) await write(`${name}${suffix(version + 1)}`, entry, entry.date, `Posted automatically for ${name}`);
     await this.saveState(tx, id, 'gl', object, { name, ownerId, entry, version: entry ? version + 1 : version, rate } satisfies LedgerState);
     const settles = object === 'invoice' || object === 'vendor_bill';
-    if (settles && this.metadata.currencies.enabled && (state?.rate?.rate !== rate?.rate || !current !== !entry)) await this.enqueuePayments(tx, object, id);
+    if (settles && this.metadata.currencies.enabled && (!sameRate || !current !== !entry)) await this.enqueuePayments(tx, object, id);
   }
 
   private async rateFor(tx: Db, doc: CrmRecord, state: LedgerState | null): Promise<BookedRate> {

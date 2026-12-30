@@ -312,11 +312,56 @@ describe('shipments', () => {
     await reconciles();
   });
 
+  it('dates stock returns on the original shipment date when correcting its order', async () => {
+    const originalDate = '2024-01-15';
+    const original = await stocked(10);
+    const replacement = await stocked(10);
+    await s.records.update(admin, 'inventory_item', replacement.item.id, { unit_cost: 12 });
+    const shipment = await s.records.create(mateo, 'shipment', {
+      name: 'SHP-P9', sales_order: original.order.id, status: 'Shipped', ship_date: originalDate,
+    });
+
+    await s.records.update(mateo, 'shipment', shipment.id, { sales_order: replacement.order.id });
+
+    const movements = await find('stock_movement', 'shipment', shipment.id);
+    expect(movements.every((m) => m.fields.movement_date === originalDate)).toBe(true);
+    expect(movements.filter((m) => m.fields.inventory_item === original.item.id).reduce((sum, m) => sum + Number(m.fields.quantity_change), 0)).toBe(0);
+    expect(movements.filter((m) => m.fields.inventory_item === replacement.item.id).reduce((sum, m) => sum + Number(m.fields.quantity_change), 0)).toBe(-6);
+    expect(await original.hand()).toBe(10);
+    expect(await replacement.hand()).toBe(4);
+    const posted = await ledger(shipment.id);
+    expect(posted.net).toEqual({ cogs: 72, inventory: -72 });
+    expect(posted.entries).toHaveLength(3);
+    expect(posted.entries.map((entry) => entry.fields.entry_date)).toEqual([originalDate, originalDate, originalDate]);
+    await reconciles();
+  });
+
   it('do not ship an order twice when two shipments are sent at the same time', async () => {
     const { order, hand } = await stocked(20);
     await Promise.all(['SHP-P5', 'SHP-P6'].map((name) => s.records.create(mateo, 'shipment', { name, sales_order: order.id, status: 'Shipped' })));
     await s.posting.drain();
     expect(await hand()).toBe(14);
     await reconciles();
+  });
+});
+
+describe('currency correction posting', () => {
+  it('reposts payments when invoice currency changes at the same booked rate', async () => {
+    await s.currency.configure({ add: [{ currency: 'EUR', rate: 1 }] });
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-01', rate: 1.2 });
+    const inv = await invoice({ name: 'INV-P-CURRENCY', invoice_date: '2025-02-01', currency_code: 'USD' }, 100);
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    const payment = await s.records.create(benjamin, 'payment', {
+      name: 'PAY-P-CURRENCY', direction: 'Incoming', invoice: inv.id, amount: 50,
+      currency_code: 'EUR', payment_date: '2025-03-15',
+    });
+    expect((await ledger(payment.id)).net).toEqual({ receivable: -60, cash: 60 });
+
+    await s.records.update(benjamin, 'invoice', inv.id, { currency_code: 'EUR' });
+
+    const fx = (await s.posting.status(admin)).accounts.fx!;
+    expect((await ledger(payment.id)).net).toEqual({ receivable: -50, cash: 60, [fx]: -10 });
+    expect((await ledger(inv.id)).net).toEqual({ receivable: 100, revenue: -100 });
+    expect((await s.posting.status(admin)).pending).toBe(0);
   });
 });

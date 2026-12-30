@@ -408,13 +408,23 @@ export class RecordService {
   }
 
   /** New documents without a currency take it from the document they are for, else the corporate currency. */
-  private async defaultCurrency(def: ObjectDef, values: RecordData): Promise<void> {
+  private async defaultCurrency(principal: Principal, def: ObjectDef, values: RecordData): Promise<void> {
     if (currencyDocument(this.metadata, def.apiName) !== def.apiName || !isBlank(values[CURRENCY_FIELD])) return;
     let code = this.metadata.currencies.corporate;
     for (const field of CURRENCY_DOCUMENTS[def.apiName]!.from) {
       const id = values[field];
-      const from = typeof id === 'string' ? await this.getRaw(id) : undefined;
-      if (!from) continue;
+      if (typeof id !== 'string') continue;
+      const currency = this.metadata.field(field, CURRENCY_FIELD);
+      const sourceDef = this.metadata.get(field);
+      if (!sourceDef || !currency || !canSeeField(principal, field, currency)) break;
+      const { read } = await this.accessScope(principal, sourceDef);
+      const row = await this.db.get<RecordRow>(
+        `SELECT ${COLUMNS} FROM records WHERE records.id = ? AND records.object_api_name = ? AND ${read.sql}`,
+        [id, field, ...read.params],
+      );
+      if (!row) break;
+      const from = rowToRecord(row);
+      if (from.object !== field) break;
       code = currencyOf(this.metadata.currencies, from);
       break;
     }
@@ -925,7 +935,7 @@ export class RecordService {
       if (f.required && !isComputedField(f) && isBlank(values[f.apiName])) throw badRequest(`${f.label} is required`, { field: f.apiName });
     }
     await this.validateReferences(def, values, null);
-    await this.defaultCurrency(def, values);
+    await this.defaultCurrency(principal, def, values);
     if (ownerId) await this.assertOwner(ownerId);
     const owner = ownerId ?? principal.userId ?? (await this.users.defaultOwnerId());
     const now = opts.timestamp ?? nowIso();
@@ -1297,8 +1307,8 @@ export class RecordService {
     }
   }
 
-  /** Recomputes names, formulas and roll-ups of every record (after metadata changes). `force` also rewrites unchanged rows' search text. */
-  async recalculateObject(object: string, opts: { force?: boolean } = {}): Promise<number> {
+  /** Recomputes names, formulas and roll-ups of every record. Optional propagation is bounded by the roll-up refresh depth. */
+  async recalculateObject(object: string, opts: { force?: boolean; propagateRollups?: boolean } = {}): Promise<number> {
     const def = this.metadata.require(object);
     const rows = await this.db.all<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE object_api_name = ?`, [object]);
     const hasRollups = def.fields.some((f) => f.type === 'rollup');
@@ -1310,7 +1320,7 @@ export class RecordService {
           let rec = await this.getRaw(row.id, tx);
           if (!rec || rec.object !== object) continue;
           if (hasRollups) {
-            await this.recomputeParent(tx, object, rec.id, 3);
+            await this.recomputeParent(tx, object, rec.id, opts.propagateRollups ? 0 : 3);
             if (!opts.force) continue;
             rec = (await this.getRaw(rec.id, tx)) ?? rec;
           }

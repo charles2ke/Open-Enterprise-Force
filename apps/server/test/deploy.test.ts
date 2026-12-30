@@ -456,6 +456,42 @@ describe('deploying from a sandbox', () => {
       expect(production.metadata.get('tour')).toBeUndefined();
     });
 
+    it('refuses to undo a new object when later components would be deleted with it', async () => {
+      await ok(call('sandbox', 'POST', '/api/objects', { label: 'Undo Baseline', pluralLabel: 'Undo Baselines' }));
+      const { deployment: baselineDeployment } = await ok(run([{ type: 'object', id: 'undo_baseline' }], []));
+      expect((await undo(baselineDeployment.id)).statusCode).toBe(201);
+      expect(production.metadata.get('undo_baseline')).toBeUndefined();
+      expect(await production.db.all('SELECT * FROM list_views WHERE object_api_name = ?', ['undo_baseline'])).toEqual([]);
+
+      await ok(call('sandbox', 'POST', '/api/objects', { label: 'Undo Guard', pluralLabel: 'Undo Guards' }));
+      const { deployment } = await ok(run([{ type: 'object', id: 'undo_guard' }], []));
+      const automation = await ok(
+        call('admin', 'POST', '/api/automations', {
+          name: 'Later automation',
+          object: 'undo_guard',
+          trigger: { type: 'created' },
+          conditions: null,
+          actions: [{ type: 'update_record', fields: { name: 'x' } }],
+          active: true,
+        }),
+      );
+
+      const refused = await undo(deployment.id);
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.message).toMatch(/Automation "Later automation" was changed after this deployment/);
+      expect(production.metadata.get('undo_guard')).toBeDefined();
+      expect(await production.db.get('SELECT id FROM automations WHERE id = ?', [automation.id])).toBeDefined();
+
+      await ok(call('sandbox', 'POST', '/api/objects', { label: 'Undo View Guard', pluralLabel: 'Undo View Guards' }));
+      const { deployment: viewDeployment } = await ok(run([{ type: 'object', id: 'undo_view_guard' }], []));
+      const view = await ok(call('admin', 'POST', '/api/views', { object: 'undo_view_guard', name: 'Later view', shared: true, columns: ['name'], filters: null, sort: null, type: 'list' }));
+      const refusedView = await undo(viewDeployment.id);
+      expect(refusedView.statusCode).toBe(409);
+      expect(refusedView.json().error.message).toMatch(/has list views that changed after this deployment/);
+      expect(production.metadata.get('undo_view_guard')).toBeDefined();
+      expect(await production.db.get('SELECT id FROM list_views WHERE id = ?', [view.id])).toBeDefined();
+    });
+
     it('never loses data: refuses to delete or undo what holds records or values', async () => {
       const { deployment } = await ok(run([{ type: 'object', id: 'tour' }, { type: 'object', id: 'contact' }], []));
       const tour = await ok(call('admin', 'POST', '/api/records/tour', { fields: { name: 'Factory' } }));

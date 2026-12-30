@@ -442,6 +442,8 @@ interface ComponentChange {
   before: { row: Row; children?: Row[]; views?: Row[] } | null;
   /** The settings after the deployment (see `fingerprint`); null when it deleted the component. */
   after: string | null;
+  /** Views created alongside a new object; later views must not be deleted by undoing that object. */
+  viewsAfter?: Row[];
   /** Translations: only the labels the deployment touched; null where a label did not exist. */
   labels?: Record<string, { before: string | null; after: string | null }>;
 }
@@ -455,7 +457,7 @@ export interface DeploymentOutcome {
 const fingerprint = (item: DeployItem) => canonical([item.content, item.parts ? Object.fromEntries(item.parts) : null, item.order ?? null]);
 
 /** Everything that differs between two snapshots, including what was changed or deleted along with other components. */
-function changesBetween(before: Snapshot, after: Snapshot, views: Row[]): UndoState {
+function changesBetween(before: Snapshot, after: Snapshot, views: Row[], viewsAfter: Row[]): UndoState {
   const out: UndoState = [];
   for (const key of new Set([...before.keys(), ...after.keys()])) {
     const [old, now] = [before.get(key), after.get(key)];
@@ -475,6 +477,7 @@ function changesBetween(before: Snapshot, after: Snapshot, views: Row[]): UndoSt
       ...base,
       before: old ? { row: old.row, ...(old.children ? { children: old.children } : {}), ...(deletedObject ? { views: views.filter((v) => v.object_api_name === old.id) } : {}) } : null,
       after: now ? fingerprint(now) : null,
+      ...(!old && now?.type === 'object' ? { viewsAfter: viewsAfter.filter((v) => v.object_api_name === now.id) } : {}),
     });
   }
   return out;
@@ -703,10 +706,11 @@ export async function applyDeployment(production: Services, plan: DeploymentPlan
       }
       await checkFieldSecurity(staged, [...before.values()], rolesBefore, changes.map((c) => c.item));
       const result = await snapshot(tx);
+      const viewsAfter = await tx.all<Row>('SELECT * FROM list_views ORDER BY id');
       if (errorsBefore) await assertNothingBroken(staged, errorsBefore, result);
       return {
         components: [...changes.map((c) => ({ ...describe(c.item), action: 'deploy' as const })), ...plan.deletions.map((d) => ({ ...d, action: 'delete' as const }))],
-        undo: changesBetween(target, result, views),
+        undo: changesBetween(target, result, views, viewsAfter),
       };
     });
     await publish(production, outcome.undo, before, restrictions);
@@ -757,6 +761,12 @@ export async function undoDeployment(production: Services, state: UndoState, use
           : (item ? fingerprint(item) : null) === c.after;
         if (!same) throw conflict(`${TYPE_NAMES[c.type]} "${c.label}" was changed after this deployment, so it can no longer be undone`);
       }
+      for (const c of state.filter((x) => x.type === 'object' && !x.before)) {
+        const views = await tx.all<Row>('SELECT * FROM list_views WHERE object_api_name = ? ORDER BY id', [c.id]);
+        if (c.viewsAfter === undefined ? views.length > 0 : canonical(views) !== canonical(c.viewsAfter)) {
+          throw conflict(`Object "${c.label}" has list views that changed after this deployment, so it can no longer be undone`);
+        }
+      }
       const staged = await buildServices(production.config, tx, { tenantId: production.tenantId });
       const rolesBefore = new Map((await staged.users.listRoles()).map((r) => [r.id, r.permissions]));
       const errorsBefore = await configurationErrors(staged, current);
@@ -798,6 +808,28 @@ export async function undoDeployment(production: Services, state: UndoState, use
       }
 
       const result = await snapshot(tx);
+      const undoKeys = new Set(state.map((c) => keyOf(c.type, c.id)));
+      for (const [key, item] of current) {
+        if (!undoKeys.has(key) && (!result.has(key) || fingerprint(result.get(key)!) !== fingerprint(item))) {
+          throw conflict(`${TYPE_NAMES[item.type]} "${item.label}" was changed after this deployment, so it can no longer be undone`);
+        }
+      }
+      for (const [key, item] of result) {
+        if (!undoKeys.has(key) && !current.has(key)) {
+          throw conflict(`${TYPE_NAMES[item.type]} "${item.label}" was added after this deployment, so it can no longer be undone`);
+        }
+      }
+      for (const c of state.filter((x) => x.labels)) {
+        const key = keyOf(c.type, c.id);
+        const original = current.get(key);
+        const restored = result.get(key);
+        const changedLabels = new Set(Object.keys(c.labels!));
+        if ([...(original?.parts?.keys() ?? []), ...(restored?.parts?.keys() ?? [])].some((name) =>
+          !changedLabels.has(name) && original?.parts?.get(name) !== restored?.parts?.get(name),
+        )) {
+          throw conflict(`${TYPE_NAMES[c.type]} "${c.label}" was changed after this deployment, so it can no longer be undone`);
+        }
+      }
       await assertNothingBroken(staged, errorsBefore, result);
       const touched = state.flatMap((c) => result.get(keyOf(c.type, c.id)) ?? []);
       await checkFieldSecurity(staged, [...before.values()], rolesBefore, touched);

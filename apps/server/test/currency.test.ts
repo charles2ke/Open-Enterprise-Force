@@ -65,6 +65,24 @@ describe('several currencies', () => {
     expect(s.metadata.field('invoice', 'currency_code')).toBeUndefined();
 
     await expect(s.currency.configure({ add: [{ currency: 'QQQ', rate: 1 }] })).rejects.toThrow('not a known currency');
+    const literalMarker = "{{CONCAT('$', TEXT(record.amount))}}";
+    const customMessage = `Custom amount: ${literalMarker}`;
+    await s.automations.create({
+      name: 'Keep custom currency message',
+      description: 'Custom automation',
+      object: 'opportunity',
+      trigger: { type: 'created' },
+      conditions: null,
+      actions: [{ type: 'notify', to: 'owner', title: 'Created: {{record.name}}', body: customMessage }],
+      active: true,
+    }, admin.userId);
+    const invoicePaid = (await s.automations.list()).find((a) => a.name === 'Invoice paid')!;
+    const invoicePaidAction = invoicePaid.actions[0]!;
+    if (invoicePaidAction.type !== 'notify') throw new Error('Expected the seeded Invoice paid notification');
+    const modifiedInvoicePaidBody = `${invoicePaidAction.body} Custom text: ${literalMarker}`;
+    await s.automations.update(invoicePaid.id, {
+      actions: [{ ...invoicePaidAction, body: modifiedInvoicePaidBody }],
+    });
     await s.currency.configure({ add: [{ currency: 'EUR', rate: 1.1 }, { currency: 'JPY', rate: 0.007 }] });
     expect(s.currency.settings()).toEqual({ corporate: 'USD', active: ['USD', 'EUR', 'JPY'], enabled: true });
 
@@ -75,9 +93,14 @@ describe('several currencies', () => {
     expect(await s.sales.forecast(admin)).toEqual(forecast);
     expect((await s.records.get(admin, 'invoice', first!.id)).currency).toEqual({ code: 'USD', rate: 1 });
     await expect(s.currency.configure({ corporate: 'EUR' })).rejects.toThrow('cannot change');
-    // Messages of the standard automations name the currency instead of a dollar sign.
-    const won = (await s.automations.list()).find((a) => a.name.includes('won') || JSON.stringify(a).includes('Deal won'));
-    expect(JSON.stringify(won)).toContain("BLANKVALUE(record.currency_code, 'USD')");
+    const automations = new Map((await s.automations.list()).map((a) => [a.name, a]));
+    for (const name of ['Celebrate won deals', 'Order shipped', 'Ready to invoice']) {
+      expect(JSON.stringify(automations.get(name)?.actions)).toContain("BLANKVALUE(record.currency_code, 'USD')");
+    }
+    const customAction = automations.get('Keep custom currency message')?.actions[0];
+    expect(customAction).toMatchObject({ type: 'notify', body: customMessage });
+    const invoicePaidAfterUpgrade = automations.get('Invoice paid')?.actions[0];
+    expect(invoicePaidAfterUpgrade).toMatchObject({ type: 'notify', body: modifiedInvoicePaidBody });
   });
 
   it('keeps dated rates', async () => {
@@ -174,6 +197,22 @@ describe('several currencies', () => {
     expect(await total()).toBe(300);
     await s.currency.deleteRate('EUR', '2025-03-10');
     expect(await total()).toBe(225);
+  });
+
+  it('propagates currency recalculation through transitive roll-ups', async () => {
+    await s.metadata.addField('account', { apiName: 'campaign_parent', label: 'Campaign', type: 'lookup', referenceTo: 'campaign' });
+    await s.metadata.addField('account', { apiName: 'currency_invoice_total', label: 'Invoice Total', type: 'rollup', formulaType: 'currency', rollup: { childObject: 'invoice', relationshipField: 'account', fn: 'sum', field: 'total' } });
+    await s.metadata.addField('campaign', { apiName: 'account_invoice_total', label: 'Account Invoice Total', type: 'rollup', formulaType: 'currency', rollup: { childObject: 'account', relationshipField: 'campaign_parent', fn: 'sum', field: 'currency_invoice_total' } });
+    const campaign = await s.records.create(admin, 'campaign', { name: 'Currency roll-up chain' });
+    const childAccount = await s.records.create(admin, 'account', { name: 'Currency roll-up account', campaign_parent: campaign.id });
+    await invoice({ name: 'Currency roll-up invoice', account: childAccount.id, currency_code: 'EUR' }, 100);
+
+    const total = async () => (await s.records.get(admin, 'campaign', campaign.id)).fields.account_invoice_total;
+    expect(await total()).toBe(120);
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-02-01', rate: 1.5 });
+    expect((await s.records.get(admin, 'account', childAccount.id)).fields.currency_invoice_total).toBe(150);
+    expect(await total()).toBe(150);
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-02-01', rate: 1.2 });
   });
 
   it('recalculates corporate child amounts rolled up onto foreign-currency documents', async () => {

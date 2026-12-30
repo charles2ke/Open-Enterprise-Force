@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   BASE_RATE_DATE,
   CURRENCY_DOCUMENTS,
@@ -15,6 +16,7 @@ import {
 } from '@titoforce/shared';
 import { type Db, jsonText, parseJson } from '../db/database.ts';
 import { badRequest, conflict } from '../util.ts';
+import { SEEDED_CURRENCY_AUTOMATIONS } from '../automation/seeded-currency-automations.ts';
 import { MetadataService } from './metadata.ts';
 import type { UserService } from './users.ts';
 
@@ -230,9 +232,24 @@ export class CurrencyService {
     const dollar = "CONCAT('$', TEXT(";
     const rows = await tx.all<{ id: string; object_api_name: string; definition: unknown }>('SELECT id, object_api_name, definition FROM automations');
     for (const row of rows) {
-      const definition = typeof row.definition === 'string' ? row.definition : JSON.stringify(row.definition);
-      if (!definition.includes(dollar) || !(row.object_api_name in CURRENCY_DOCUMENTS)) continue;
-      await tx.run('UPDATE automations SET definition = ? WHERE id = ?', [definition.replaceAll(dollar, `CONCAT(BLANKVALUE(record.currency_code, '${corporate}'), ' ', TEXT(`), row.id]);
+      const definition = parseJson<Record<string, unknown>>(row.definition, {});
+      const seeded = Object.values(SEEDED_CURRENCY_AUTOMATIONS).find((a) => a.object === row.object_api_name && a.name === definition.name);
+      if (!seeded || !isDeepStrictEqual(definition, seeded)) continue;
+      if (!Array.isArray(definition.actions)) continue;
+      let changed = false;
+      for (const action of definition.actions) {
+        if (!action || typeof action !== 'object' || (action as { type?: unknown }).type !== 'notify') continue;
+        const message = action as Record<string, unknown>;
+        for (const key of ['title', 'body'] as const) {
+          if (typeof message[key] !== 'string' || !message[key].includes(dollar)) continue;
+          message[key] = message[key].replaceAll(dollar, `CONCAT(BLANKVALUE(record.currency_code, '${corporate}'), ' ', TEXT(`);
+          changed = true;
+        }
+      }
+      if (!changed) continue;
+      const original = typeof row.definition === 'string' ? row.definition : JSON.stringify(row.definition);
+      if (original === undefined) continue;
+      await tx.run('UPDATE automations SET definition = ? WHERE id = ? AND definition = ?', [JSON.stringify(definition), row.id, original]);
     }
   }
 }

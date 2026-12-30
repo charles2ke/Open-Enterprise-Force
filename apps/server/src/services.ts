@@ -172,7 +172,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   };
   const currency = new CurrencyService(db, metadata, users);
   currency.recalculate = async (objects) => {
-    for (const object of objects) await records.recalculateObject(object);
+    for (const object of objects) await records.recalculateObject(object, { propagateRollups: true });
     // The metadata load announces rate changes before recalculation; announce again once stored roll-ups are current.
     realtime.metadataChanged();
     bus.publish({ kind: 'config' });

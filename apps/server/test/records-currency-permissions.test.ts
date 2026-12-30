@@ -67,4 +67,62 @@ describe('record currency enrichment permissions', () => {
       expect((await s.records.get(principal, 'invoice_line', line.id)).currency).toBeUndefined();
     }
   });
+
+  it.each(['object access', 'sharing access', 'field access'])('does not inherit currency from a parent hidden by %s', async (restriction) => {
+    const order = await s.records.create(admin, 'sales_order', {
+      name: `Restricted currency source ${restriction}`,
+      account: invoice.fields.account,
+      status: 'Confirmed',
+      order_date: '2025-02-10',
+      currency_code: 'EUR',
+    });
+    const permissions = structuredClone(admin.permissions!);
+    permissions.setup = false;
+    if (restriction === 'object access') {
+      permissions.objects.sales_order = { ...FULL_ACCESS, read: 'none' };
+    } else if (restriction === 'sharing access') {
+      permissions.objects.sales_order = { ...FULL_ACCESS, read: 'own' };
+    } else {
+      permissions.fields = {
+        ...permissions.fields,
+        sales_order: { ...permissions.fields?.sales_order, currency_code: 'none' },
+      };
+    }
+
+    const restrictedUser = restriction === 'sharing access' ? await principal(s, 'maria') : admin;
+    const restricted: Principal = { ...restrictedUser, permissions };
+    const created = await s.records.create(restricted, 'invoice', {
+      name: 'Invoice with hidden currency source',
+      account: invoice.fields.account,
+      status: 'Draft',
+      invoice_date: '2025-02-10',
+      sales_order: order.id,
+    });
+
+    expect((await s.records.getRaw(created.id))!.fields.currency_code).toBe('USD');
+    expect(created.currency?.code).not.toBe('EUR');
+  });
+
+  it('inherits currency from a readable parent', async () => {
+    const order = await s.records.create(admin, 'sales_order', {
+      name: 'Readable currency source',
+      account: invoice.fields.account,
+      status: 'Confirmed',
+      order_date: '2025-02-10',
+      currency_code: 'EUR',
+    });
+    const permissions = structuredClone(admin.permissions!);
+    permissions.setup = false;
+    permissions.objects.sales_order = { ...FULL_ACCESS, read: 'own' };
+
+    const created = await s.records.create({ ...admin, permissions }, 'invoice', {
+      name: 'Invoice with readable currency source',
+      account: invoice.fields.account,
+      status: 'Draft',
+      invoice_date: '2025-02-10',
+      sales_order: order.id,
+    });
+
+    expect((await s.records.getRaw(created.id))!.fields.currency_code).toBe('EUR');
+  });
 });
