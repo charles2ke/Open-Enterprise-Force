@@ -1,5 +1,7 @@
 import {
   API_NAME_RE,
+  CURRENCY_DOCUMENTS,
+  CURRENCY_FIELD,
   ExpressionError,
   expressionIdentifiers,
   DEFAULT_CURRENCY,
@@ -192,6 +194,14 @@ export class MetadataService {
   validateField(def: ObjectDef, f: FieldDef, known: Map<string, ObjectDef> = this.cache): void {
     if (!API_NAME_RE.test(f.apiName)) throw badRequest(`Invalid API name "${f.apiName}": use lowercase letters, numbers and underscores`);
     if (RESERVED.has(f.apiName)) throw badRequest(`"${f.apiName}" is a reserved name`);
+    if (f.apiName === CURRENCY_FIELD && !f.isCustom && Object.hasOwn(CURRENCY_DOCUMENTS, def.apiName)) {
+      if (f.type !== 'picklist') throw badRequest('Managed currency field must remain a picklist');
+      const active = this.currencies.active;
+      const values = f.options?.map((option) => option.value) ?? [];
+      if (!this.currencies.enabled || values.length !== active.length || active.some((code) => !values.includes(code))) {
+        throw badRequest('Managed currency options must match active currencies');
+      }
+    }
     if (f.apiName === 'name' && (def.nameTemplate || def.nameField !== 'name' || f.type !== 'text')) {
       throw badRequest('"name" is reserved for the text record-name field');
     }
@@ -319,6 +329,10 @@ export class MetadataService {
     const def = this.require(apiName);
     const current = def.fields.find((f) => f.apiName === fieldApi);
     if (!current) throw notFound(`Unknown field ${fieldApi}`);
+    if (Object.hasOwn(CURRENCY_DOCUMENTS, apiName) && fieldApi === CURRENCY_FIELD && !current.isCustom &&
+      'isCustom' in patch && patch.isCustom !== current.isCustom) {
+      throw badRequest('Managed currency field properties cannot be changed');
+    }
     if (patch.type && patch.type !== current.type) throw badRequest('Changing a field type is not supported; create a new field instead');
     const field: FieldDef = { ...current, ...patch, apiName: current.apiName, type: current.type, isCustom: current.isCustom };
     const next = { ...def, fields: def.fields.map((f) => (f.apiName === fieldApi ? field : f)) };

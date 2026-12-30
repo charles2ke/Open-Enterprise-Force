@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import type { Principal } from '../src/platform/principal.ts';
 import type { Services } from '../src/services.ts';
+import { upgradeStandardObjects } from '../src/seed/index.ts';
 import { isoDate } from '../src/util.ts';
 import { createTestServices, principal } from './helpers.ts';
 
@@ -103,6 +104,60 @@ describe('several currencies', () => {
     expect(invoicePaidAfterUpgrade).toMatchObject({ type: 'notify', body: modifiedInvoicePaidBody });
   });
 
+  it('upgrades an existing enabled organization without replacing a modified quote subtotal roll-up', async () => {
+    if (!s.currency.settings().enabled) {
+      await s.currency.configure({ add: [{ currency: 'EUR', rate: 1.2 }] });
+    }
+    expect(s.currency.settings().enabled).toBe(true);
+
+    await s.metadata.updateField('quote', 'subtotal', { formulaType: undefined });
+    await s.db.run("DELETE FROM settings WHERE key = 'quote_subtotal_currency_installed'");
+    await upgradeStandardObjects(s);
+    expect(s.metadata.field('quote', 'subtotal')?.formulaType).toBe('currency');
+
+    await s.metadata.updateField('quote', 'subtotal', {
+      formulaType: undefined,
+      rollup: { childObject: 'quote_line_item', relationshipField: 'quote', fn: 'max', field: 'line_total' },
+    });
+    await s.db.run("DELETE FROM settings WHERE key = 'quote_subtotal_currency_installed'");
+    await upgradeStandardObjects(s);
+    expect(s.metadata.field('quote', 'subtotal')).toMatchObject({
+      rollup: { childObject: 'quote_line_item', relationshipField: 'quote', fn: 'max', field: 'line_total' },
+    });
+    expect(s.metadata.field('quote', 'subtotal')?.formulaType).toBeUndefined();
+
+    await s.metadata.updateField('quote', 'subtotal', {
+      formulaType: undefined,
+      rollup: {
+        childObject: 'quote_line_item',
+        relationshipField: 'quote',
+        fn: 'sum',
+        field: 'line_total',
+        filter: { match: 'all', rules: [] },
+      },
+    });
+    await s.db.run("DELETE FROM settings WHERE key = 'quote_subtotal_currency_installed'");
+    await upgradeStandardObjects(s);
+    expect(s.metadata.field('quote', 'subtotal')?.rollup?.filter).toEqual({ match: 'all', rules: [] });
+    expect(s.metadata.field('quote', 'subtotal')?.formulaType).toBeUndefined();
+
+    await s.metadata.updateField('quote', 'subtotal', {
+      formulaType: 'number',
+      rollup: { childObject: 'quote_line_item', relationshipField: 'quote', fn: 'sum', field: 'line_total' },
+    });
+    await s.db.run("DELETE FROM settings WHERE key = 'quote_subtotal_currency_installed'");
+    await upgradeStandardObjects(s);
+    expect(s.metadata.field('quote', 'subtotal')).toMatchObject({
+      formulaType: 'number',
+      rollup: { childObject: 'quote_line_item', relationshipField: 'quote', fn: 'sum', field: 'line_total' },
+    });
+
+    await s.metadata.updateField('quote', 'subtotal', {
+      formulaType: 'currency',
+      rollup: { childObject: 'quote_line_item', relationshipField: 'quote', fn: 'sum', field: 'line_total' },
+    });
+  });
+
   it('keeps dated rates', async () => {
     await s.currency.setRate({ currency: 'EUR', startDate: '2025-02-01', rate: 1.2 });
     await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-01', rate: 1.25 });
@@ -113,14 +168,40 @@ describe('several currencies', () => {
   });
 
   it('quotes, orders, invoices, reports and posts in euros', async () => {
+    const currencyField = s.metadata.field('invoice', 'currency_code')!;
+    await expect(s.metadata.updateField('invoice', 'currency_code', {
+      options: [...currencyField.options!, { value: 'GBP', label: 'GBP' }],
+    })).rejects.toThrow('Managed currency options');
+    await expect(s.metadata.updateField('invoice', 'currency_code', { type: 'text' })).rejects.toThrow('Changing a field type');
+    await expect(s.metadata.updateField('invoice', 'currency_code', { isCustom: true })).rejects.toThrow('Managed currency field properties');
+    await expect(s.metadata.deleteField('invoice', 'currency_code')).rejects.toThrow('Standard fields cannot be deleted');
+    await s.metadata.createCustomObject({ apiName: 'currency_custom', label: 'Currency Custom' });
+    await s.metadata.addField('currency_custom', {
+      apiName: 'currency_code',
+      label: 'Custom Currency',
+      type: 'picklist',
+      options: [{ value: 'GBP', label: 'GBP' }],
+    });
+    await expect(s.records.create(admin, 'invoice', {
+      name: 'INV-INACTIVE', account: account.id, status: 'Draft', invoice_date: '2025-02-01', currency_code: 'GBP',
+    })).rejects.toThrow('not a valid value');
+
     const opp = await s.records.create(maria, 'opportunity', { name: 'Euro deal', account: account.id, stage: 'Prospecting', close_date: '2025-02-10', amount: 1000, currency_code: 'EUR' });
     expect(opp.currency).toEqual({ code: 'EUR', rate: 1.2 });
     const quote = await s.records.create(maria, 'quote', { name: 'Euro quote', opportunity: opp.id, account: account.id });
     const line = await s.records.create(maria, 'quote_line_item', { name: 'Line', quote: quote.id, quantity: 2, unit_price: 500 });
     expect(line.currency?.code).toBe('EUR');
+    expect(s.metadata.field('quote', 'subtotal')?.formulaType).toBe('currency');
+    expect((await s.records.get(admin, 'quote', quote.id)).fields.subtotal).toBe(1000);
+    expect(await sum('quote', 'subtotal', [quote.id])).toBe(1250);
     const order = await s.records.create(admin, 'sales_order', { name: 'SO-EUR', account: account.id, opportunity: opp.id, order_date: '2025-02-15' });
     const orderLine = await s.records.create(admin, 'sales_order_line', { name: 'Line', sales_order: order.id, quantity: 2, unit_price: 500 });
     const inv = await invoice({ name: 'INV-EUR', sales_order: order.id }, 1000);
+    await expect(s.records.update(benjamin, 'invoice', inv.id, { currency_code: 'GBP' })).rejects.toThrow('not a valid value');
+    const legacy = await s.records.getRaw(inv.id);
+    await s.db.run('UPDATE records SET data = ? WHERE id = ?', [JSON.stringify({ ...legacy!.fields, currency_code: 'GBP' }), inv.id]);
+    await expect(s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' })).rejects.toThrow('not an active currency');
+    await s.db.run('UPDATE records SET data = ? WHERE id = ?', [JSON.stringify(legacy!.fields), inv.id]);
     expect([quote, order, inv].map((r) => r.fields.currency_code)).toEqual(['EUR', 'EUR', 'EUR']);
     expect((await s.records.get(admin, 'sales_order', order.id)).currency).toEqual({ code: 'EUR', rate: 1.2 });
     expect(inv.fields.total).toBe(1000);

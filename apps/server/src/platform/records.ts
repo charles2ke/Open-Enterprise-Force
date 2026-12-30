@@ -431,6 +431,16 @@ export class RecordService {
     values[CURRENCY_FIELD] = code;
   }
 
+  private assertActiveCurrency(def: ObjectDef, values: RecordData): void {
+    if (!Object.hasOwn(CURRENCY_DOCUMENTS, def.apiName)) return;
+    const field = def.fields.find((f) => f.apiName === CURRENCY_FIELD);
+    if (!field || field.isCustom) return;
+    const code = values[CURRENCY_FIELD];
+    if (typeof code === 'string' && code && !this.metadata.currencies.active.includes(code)) {
+      throw badRequest(`"${code}" is not an active currency`, { field: CURRENCY_FIELD });
+    }
+  }
+
   /** Removes the fields the principal may not see (field-level security). */
   redact(principal: Principal, rec: CrmRecord): CrmRecord {
     if (!principal.permissions) return rec;
@@ -936,6 +946,7 @@ export class RecordService {
     }
     await this.validateReferences(def, values, null);
     await this.defaultCurrency(principal, def, values);
+    this.assertActiveCurrency(def, values);
     if (ownerId) await this.assertOwner(ownerId);
     const owner = ownerId ?? principal.userId ?? (await this.users.defaultOwnerId());
     const now = opts.timestamp ?? nowIso();
@@ -1030,6 +1041,7 @@ export class RecordService {
       newOwner = ownerId;
     }
     const merged: RecordData = { ...current.fields, ...values };
+    this.assertActiveCurrency(def, merged);
     // Strictly after the previous version, so updatedAt identifies a version (see expectedUpdatedAt).
     const now = opts.timestamp ?? new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1 || 0)).toISOString();
     const { fields, name } = this.finalize(def, merged, { id, ownerId: newOwner, createdAt: current.createdAt, updatedAt: now });

@@ -145,6 +145,7 @@ export async function seedIfNeeded(s: Services, log: (msg: string) => void = () 
   await setSetting(s, 'demo', demo ? '1' : '0');
   await setSetting(s, OPERATIONS_INSTALLED, nowIso());
   await setSetting(s, SMS_ACTIVITY_TYPE, nowIso());
+  await setSetting(s, QUOTE_SUBTOTAL_CURRENCY_INSTALLED, nowIso());
   await setSetting(s, 'seeded_at', nowIso());
   log(`Database ready${demo ? ' (demo company loaded)' : ''}.`);
   return { seeded: true, demo, generatedAdmin };
@@ -160,10 +161,41 @@ export async function upgradeStandardObjects(s: Services): Promise<void> {
     await addSmsActivityType(upgrade);
     await installOperations(upgrade);
     await installPosting(upgrade);
+    await installQuoteSubtotalCurrency(upgrade);
   });
   await s.metadata.load();
   await s.users.refreshFieldRestrictions();
   s.automations.invalidate();
+}
+
+/** Setting stamped once standard quote subtotals are marked as currency roll-ups. */
+const QUOTE_SUBTOTAL_CURRENCY_INSTALLED = 'quote_subtotal_currency_installed';
+
+/** Migrates the standard quote subtotal for organizations that already enabled currencies. */
+async function installQuoteSubtotalCurrency(s: Services): Promise<void> {
+  if (!(await getSetting(s, 'seeded_at')) || (await getSetting(s, QUOTE_SUBTOTAL_CURRENCY_INSTALLED))) return;
+  const quote = s.metadata.get('quote');
+  if (!quote || quote.isCustom) {
+    await setSetting(s, QUOTE_SUBTOTAL_CURRENCY_INSTALLED, nowIso());
+    return;
+  }
+  const subtotal = quote.fields.find((f) => f.apiName === 'subtotal');
+  const rollup = subtotal?.rollup;
+  const legacyStandard = subtotal?.type === 'rollup'
+    && !subtotal.isCustom
+    && subtotal.formulaType == null
+    && rollup?.childObject === 'quote_line_item'
+    && rollup.relationshipField === 'quote'
+    && rollup.fn === 'sum'
+    && rollup.field === 'line_total'
+    && Object.keys(rollup).length === 4;
+  if (subtotal && legacyStandard) {
+    await s.metadata.saveObject({
+      ...quote,
+      fields: quote.fields.map((f) => f === subtotal ? { ...f, formulaType: 'currency' } : f),
+    });
+  }
+  await setSetting(s, QUOTE_SUBTOTAL_CURRENCY_INSTALLED, nowIso());
 }
 
 /** Setting stamped once automatic stock and ledger postings are available. */

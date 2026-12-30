@@ -234,7 +234,7 @@ export function standardObjects(): ObjectDef[] {
         picklist('status', 'Status', [['Draft', 'gray'], ['In Review', 'yellow'], ['Approved', 'green'], ['Rejected', 'red'], ['Sent', 'blue'], ['Accepted', 'purple']], { defaultValue: 'Draft' }),
         date('expiration_date', 'Expiration Date'),
         percent('discount', 'Discount', { helpText: 'Discounts above 20% require sales manager approval.' }),
-        rollup('subtotal', 'Subtotal', { childObject: 'quote_line_item', relationshipField: 'quote', fn: 'sum', field: 'line_total' }),
+        moneyRollup('subtotal', 'Subtotal', { childObject: 'quote_line_item', relationshipField: 'quote', fn: 'sum', field: 'line_total' }),
         formula('total', 'Total', 'subtotal * (1 - BLANKVALUE(discount, 0) / 100)', 'currency'),
         longtext('terms', 'Terms'),
       ],

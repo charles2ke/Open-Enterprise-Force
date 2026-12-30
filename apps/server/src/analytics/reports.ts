@@ -13,7 +13,7 @@ import {
   type ReportResult,
   type ReportRow,
 } from '@titoforce/shared';
-import { type Db, parseJson } from '../db/database.ts';
+import { type Db, jsonText, parseJson } from '../db/database.ts';
 import { corporateSql, currencyDocument, isAmount } from '../platform/currency.ts';
 import type { MetadataService } from '../platform/metadata.ts';
 import { isNumericField } from '../platform/metadata.ts';
@@ -85,23 +85,71 @@ export class AnalyticsService {
   async aggregate(principal: Principal, object: string, spec: AggregateSpec, deferLabelLimit = false): Promise<ReportResult> {
     const def = this.metadata.require(object);
     this.validateSpec(object, spec);
-    const where = await this.records.buildWhere(principal, def, spec.filters ?? null);
+    const metricField = spec.metric.fn === 'count' ? null : this.field(def, spec.metric.field!);
+    const currencyDoc = metricField && isAmount(metricField) ? currencyDocument(this.metadata, object) : null;
+    let result: ReportResult;
+    if (currencyDoc && currencyDoc !== object) {
+      result = await this.db.transaction(
+        (tx) => this.aggregateRows(principal, object, spec, deferLabelLimit, tx),
+        { snapshot: true },
+      );
+    } else {
+      result = await this.aggregateRows(principal, object, spec, deferLabelLimit, this.db);
+    }
+    return this.resolveAggregateLabels(principal, object, spec, deferLabelLimit, result);
+  }
+
+  private async resolveAggregateLabels(principal: Principal, object: string, spec: AggregateSpec, deferLabelLimit: boolean, result: ReportResult): Promise<ReportResult> {
+    if (!spec.groupBy) return result;
+    const def = this.metadata.require(object);
+    const gf = this.field(def, spec.groupBy.field);
+    if (gf.type !== 'lookup' && gf.type !== 'user') return result;
+    const keys = result.rows.map((row) => row.key).filter((key): key is string => typeof key === 'string');
+    const names = await this.records.resolveIds(principal, keys);
+    let rows = result.rows.map((row) => ({
+      ...row,
+      label: typeof row.key === 'string' ? names[row.key]?.name ?? row.key : row.label,
+    }));
+    if ((spec.sort ?? 'natural') === 'label') rows = [...rows].sort((a, b) => a.label.localeCompare(b.label));
+    if (spec.limit && spec.limit > 0 && !((spec.sort ?? 'natural') === 'label' && deferLabelLimit)) {
+      rows = rows.slice(0, spec.limit);
+    }
+    return {
+      ...result,
+      rows,
+    };
+  }
+
+  private async aggregateRows(principal: Principal, object: string, spec: AggregateSpec, deferLabelLimit: boolean, db: Db): Promise<ReportResult> {
+    const def = this.metadata.require(object);
+    const where = await this.records.buildWhere(principal, def, spec.filters ?? null, undefined, db);
     const metricField = spec.metric.fn === 'count' ? null : this.field(def, spec.metric.field!);
     if (metricField) this.assertVisible(principal, def, metricField);
     const currencyDoc = metricField && isAmount(metricField) ? currencyDocument(this.metadata, object) : null;
-    if (currencyDoc) this.assertVisible(principal, this.metadata.require(currencyDoc), this.metadata.field(currencyDoc, CURRENCY_FIELD)!);
-    const metricSql = metricField ? `${spec.metric.fn.toUpperCase()}(${corporateSql(this.db, this.metadata, object, metricField, fieldExpr(this.db, def, metricField.apiName).expr)})` : 'COUNT(*)';
+    let aggregateWhere = where.sql;
+    let aggregateParams = [...where.params];
+    if (currencyDoc) {
+      const documentDef = this.metadata.require(currencyDoc);
+      this.assertVisible(principal, documentDef, this.metadata.field(currencyDoc, CURRENCY_FIELD)!);
+      if (currencyDoc !== object) {
+        const parentScope = (await this.records.accessScope(principal, documentDef, db)).read;
+        const parentAccess = parentScope.sql === '1 = 1' ? '1 = 1' : parentScope.sql.replaceAll('records.', 'parent.');
+        aggregateWhere = `${aggregateWhere} AND EXISTS (SELECT 1 FROM records parent WHERE parent.object_api_name = ? AND parent.id = ${jsonText(db, currencyDoc, 'records.data')} AND ${parentAccess})`;
+        aggregateParams = [...aggregateParams, currencyDoc, ...parentScope.params];
+      }
+    }
+    const metricSql = metricField ? `${spec.metric.fn.toUpperCase()}(${corporateSql(db, this.metadata, object, metricField, fieldExpr(db, def, metricField.apiName).expr)})` : 'COUNT(*)';
     const format: ReportResult['format'] = metricField && spec.metric.fn !== 'count' ? (numberFormat(metricField) ?? 'number') : 'number';
     const metricLabel = metricField ? `${{ sum: 'Sum', avg: 'Average', min: 'Min', max: 'Max', count: 'Count' }[spec.metric.fn]} of ${metricField.label}` : 'Record count';
 
     const currency = format === 'currency' ? { currency: this.metadata.currencies.corporate } : {};
-    const totalRow = await this.db.get<{ v: number | null }>(`SELECT ${metricSql} AS v FROM records WHERE ${where.sql}`, where.params);
+    const totalRow = await db.get<{ v: number | null }>(`SELECT ${metricSql} AS v FROM records WHERE ${aggregateWhere}`, aggregateParams);
     const total = Math.round(Number(totalRow?.v ?? 0) * 100) / 100;
     if (!spec.groupBy) return { rows: [{ key: null, label: metricLabel, value: total }], total, metricLabel, format, ...currency };
 
     const gf = this.field(def, spec.groupBy.field);
     this.assertVisible(principal, def, gf);
-    const fe = fieldExpr(this.db, def, gf.apiName);
+    const fe = fieldExpr(db, def, gf.apiName);
     const isDate = fe.kind === 'date';
     const interval = isDate ? (spec.groupBy.interval ?? 'month') : undefined;
     const e = fe.expr;
@@ -114,22 +162,19 @@ export class AnalyticsService {
           : interval === 'quarter'
             ? `(substr(${e}, 1, 4) || '-Q' || CAST(((CAST(substr(${e}, 6, 2) AS INTEGER) + 2) / 3) AS TEXT))`
             : `substr(${e}, 1, 7)`;
-    const rows = await this.db.all<{ k: unknown; v: number | null }>(
-      `SELECT ${groupSql} AS k, ${metricSql} AS v FROM records WHERE ${where.sql} GROUP BY 1`,
-      where.params,
+    const rows = await db.all<{ k: unknown; v: number | null }>(
+      `SELECT ${groupSql} AS k, ${metricSql} AS v FROM records WHERE ${aggregateWhere} GROUP BY 1`,
+      aggregateParams,
     );
-
-    const keys = rows.map((r) => (r.k === null || r.k === undefined || r.k === '' ? null : String(r.k)));
-    const names = gf.type === 'lookup' || gf.type === 'user' ? await this.records.resolveIds(principal, keys.filter((k): k is string => !!k)) : {};
-    let out: ReportRow[] = rows.map((r, i) => {
-      const key = keys[i] ?? null;
+    let out: ReportRow[] = rows.map((r) => {
+      const key = r.k === null || r.k === undefined || r.k === '' ? null : String(r.k);
       const value = Math.round(Number(r.v ?? 0) * 100) / 100;
       let label = key ?? '(blank)';
       let color: ReportRow['color'];
       if (key !== null) {
         if (gf.type === 'picklist') color = gf.options?.find((o) => o.value === key)?.color;
         else if (gf.type === 'checkbox' || (gf.type === 'formula' && gf.formulaType === 'checkbox')) label = key === '1' || key === 'true' ? 'Yes' : 'No';
-        else if (gf.type === 'lookup' || gf.type === 'user') label = names[key]?.name ?? key;
+        else if (gf.type === 'lookup' || gf.type === 'user') label = key;
         else if (isDate && interval === 'month') label = `${MONTHS[Number(key.slice(5, 7)) - 1] ?? '?'} ${key.slice(0, 4)}`;
         else if (isDate && interval === 'quarter') label = `${key.slice(5)} ${key.slice(0, 4)}`;
       }
@@ -137,7 +182,7 @@ export class AnalyticsService {
     });
 
     const sort = spec.sort ?? 'natural';
-    if (sort === 'label') out.sort((a, b) => a.label.localeCompare(b.label));
+    if (sort === 'label' && gf.type !== 'lookup' && gf.type !== 'user') out.sort((a, b) => a.label.localeCompare(b.label));
     else if (sort === 'value_desc') out.sort((a, b) => b.value - a.value);
     else if (sort === 'value_asc') out.sort((a, b) => a.value - b.value);
     else if (gf.type === 'picklist') {
@@ -145,7 +190,7 @@ export class AnalyticsService {
       out.sort((a, b) => (order.get(a.key ?? '') ?? 999) - (order.get(b.key ?? '') ?? 999));
     } else if (isDate) out.sort((a, b) => (a.key ?? '').localeCompare(b.key ?? ''));
     else out.sort((a, b) => b.value - a.value);
-    if (spec.limit && spec.limit > 0 && !(deferLabelLimit && sort === 'label')) out = out.slice(0, spec.limit);
+    if (spec.limit && spec.limit > 0 && !(deferLabelLimit && sort === 'label') && gf.type !== 'lookup' && gf.type !== 'user') out = out.slice(0, spec.limit);
     return { rows: out, total, metricLabel, format, ...currency };
   }
 

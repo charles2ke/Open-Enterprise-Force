@@ -30,6 +30,69 @@ beforeAll(async () => {
 afterAll(() => s?.close());
 
 describe('record currency enrichment permissions', () => {
+  it('does not convert line aggregates through inaccessible parents in real database queries', async () => {
+    const restricted: Principal = {
+      ...admin,
+      permissions: {
+        ...admin.permissions!,
+        setup: false,
+        objects: { ...admin.permissions!.objects, invoice: { ...FULL_ACCESS, read: 'none' } },
+      },
+    };
+
+    await expect(s.analytics.aggregate(restricted, 'invoice_line', {
+      metric: { fn: 'sum', field: 'unit_price' },
+    })).resolves.toMatchObject({ total: 0 });
+
+    await expect(s.analytics.aggregate(restricted, 'invoice_line', {
+      metric: { fn: 'sum', field: 'unit_price' },
+      groupBy: { field: 'invoice' },
+    })).resolves.toMatchObject({ total: 0, rows: [] });
+  });
+
+  it('applies read-own parent access and sorts resolved lookup labels outside the snapshot', async () => {
+    const mariaBase = await principal(s, 'maria');
+    const mariaPermissions = structuredClone(admin.permissions!);
+    mariaPermissions.setup = false;
+    mariaPermissions.objects.invoice = { ...FULL_ACCESS, read: 'own' };
+    const maria: Principal = { ...mariaBase, permissions: mariaPermissions };
+    const account = (await s.records.query(admin, 'account', { pageSize: 1 })).records[0]!;
+    const zulu = await s.records.create(maria, 'invoice', {
+      name: 'Zulu invoice',
+      account: account.id,
+      status: 'Draft',
+      invoice_date: '2025-02-10',
+      currency_code: 'EUR',
+    });
+    const alpha = await s.records.create(maria, 'invoice', {
+      name: 'Alpha invoice',
+      account: account.id,
+      status: 'Draft',
+      invoice_date: '2025-02-10',
+      currency_code: 'EUR',
+    });
+    await s.records.create(maria, 'invoice_line', { name: 'Zulu line', invoice: zulu.id, quantity: 1, unit_price: 20 });
+    await s.records.create(maria, 'invoice_line', { name: 'Alpha line', invoice: alpha.id, quantity: 1, unit_price: 10 });
+
+    const labelSorted = await s.analytics.aggregate(maria, 'invoice_line', {
+      metric: { fn: 'sum', field: 'unit_price' },
+      groupBy: { field: 'invoice' },
+      sort: 'label',
+      limit: 1,
+    });
+    expect(labelSorted.rows).toHaveLength(1);
+    expect(labelSorted.rows[0]?.label).toBe('Alpha invoice');
+
+    const deferredLabelLimit = await s.analytics.aggregate(maria, 'invoice_line', {
+      metric: { fn: 'sum', field: 'unit_price' },
+      groupBy: { field: 'invoice' },
+      sort: 'label',
+      limit: 1,
+    }, true);
+    expect(deferredLabelLimit.rows).toHaveLength(2);
+    expect(deferredLabelLimit.rows.map((row) => row.label)).toEqual(['Alpha invoice', 'Zulu invoice']);
+  });
+
   it('uses the document date before field redaction for document and line rates', async () => {
     const dateRestricted: Principal = {
       ...admin,
