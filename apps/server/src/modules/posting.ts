@@ -385,7 +385,7 @@ export class PostingService {
             userId: ownerId,
             title: `Stock not deducted: ${name}`,
             body: `The shipment's warehouse has no inventory item for ${missing.join(', ')}. Enter the stock movements by hand.`,
-            link: `/r/shipment/${id}`,
+            link: `/r/${id}`,
           });
         }
       }
