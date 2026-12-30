@@ -146,6 +146,49 @@ describe('general ledger posting', () => {
     await reconciles();
   });
 
+  it('only reports failures for readable documents, including shared records', async () => {
+    const own = await invoice({ name: 'INV-FAIL-OWN' }, 10);
+    const other = await s.records.create(admin, 'invoice', { name: 'INV-FAIL-SHARED', account: account.id, status: 'Draft', invoice_date: '2025-03-01' });
+    const restricted: Principal = {
+      ...benjamin,
+      permissions: {
+        ...benjamin.permissions!,
+        objects: { ...benjamin.permissions!.objects, invoice: { read: 'own', create: false, edit: 'none', delete: 'none' } },
+      },
+    };
+    const noInvoices: Principal = {
+      ...restricted,
+      permissions: { ...restricted.permissions!, objects: { ...restricted.permissions!.objects, invoice: { read: 'none', create: false, edit: 'none', delete: 'none' } } },
+    };
+    const missingIds = Array.from({ length: 51 }, (_, i) => `posting-missing-${i}`);
+    let ruleId: string | undefined;
+    try {
+      for (const id of missingIds) {
+        await s.db.run("INSERT INTO posting_queue (record_id, object_api_name, token, created_at, error) VALUES (?, 'invoice', ?, '2000-01-01', 'Deleted secret')", [id, id]);
+      }
+      for (const doc of [own, other]) {
+        await s.db.run("INSERT INTO posting_queue (record_id, object_api_name, token, created_at, error) VALUES (?, 'invoice', ?, '2001-01-01', ?)", [
+          doc.id, doc.id, `Failure for ${doc.name}`,
+        ]);
+      }
+      expect((await s.posting.status(noInvoices)).failed).toEqual([]);
+      expect((await s.posting.status(restricted)).failed).toEqual([{ recordId: own.id, object: 'invoice', name: own.name, error: 'Failure for INV-FAIL-OWN' }]);
+      expect((await s.posting.status(admin)).failed.map((f) => f.recordId)).toEqual(expect.arrayContaining([own.id, other.id]));
+
+      const rule = await s.sharing.create({
+        object: 'invoice', name: 'Share failed invoice', description: '', type: 'criteria', ownerRoles: [],
+        criteria: { match: 'all', rules: [{ field: 'name', op: 'eq', value: other.name }] },
+        shareWith: [restricted.roleId!], access: 'read', active: true,
+      });
+      ruleId = rule.id;
+      expect((await s.posting.status(restricted)).failed.map((f) => f.recordId)).toEqual(expect.arrayContaining([own.id, other.id]));
+      expect((await s.posting.status(noInvoices)).failed).toEqual([]);
+    } finally {
+      if (ruleId) await s.sharing.delete(ruleId);
+      for (const id of [...missingIds, own.id, other.id]) await s.db.run('DELETE FROM posting_queue WHERE record_id = ?', [id]);
+    }
+  });
+
   it('posts what was left in the queue when the server stopped', async () => {
     const drain = vi.spyOn(PostingService.prototype, 'drain').mockResolvedValue();
     const inv = await invoice({ name: 'INV-P5', status: 'Sent' }, 20);
@@ -220,6 +263,52 @@ describe('shipments', () => {
     expect((await ledger(shp.id)).net).toEqual({ cogs: 15, inventory: -15 });
     await s.records.create(mateo, 'shipment', { name: 'SHP-P4', sales_order: order.id, status: 'Shipped' });
     expect(await hand()).toBe(4);
+    await reconciles();
+  });
+
+  it('updates shipment posting dates without rewriting posted or manual stock movements', async () => {
+    const originalDate = '2024-01-10';
+    const historicDate = '2024-01-15';
+    const automatic = await stocked(10);
+    const automaticShipment = await s.records.create(mateo, 'shipment', {
+      name: 'SHP-P7', sales_order: automatic.order.id, status: 'Packed', ship_date: originalDate,
+    });
+    await s.records.update(mateo, 'shipment', automaticShipment.id, { status: 'Shipped' });
+    const originalMove = (await find('stock_movement', 'shipment', automaticShipment.id))[0]!;
+    const orderLine = (await find('sales_order_line', 'sales_order', automatic.order.id))[0]!;
+    await s.records.update(admin, 'sales_order_line', orderLine.id, { quantity: 4 });
+    await s.records.update(admin, 'inventory_item', automatic.item.id, { unit_cost: 20 });
+    await s.records.update(mateo, 'shipment', automaticShipment.id, { ship_date: historicDate });
+
+    const automaticMoves = await find('stock_movement', 'shipment', automaticShipment.id);
+    expect(automaticMoves.map((m) => m.fields.movement_date).sort()).toEqual([originalDate, originalDate, historicDate].sort());
+    expect((await s.records.get(admin, 'stock_movement', originalMove.id)).fields.movement_date).toBe(originalDate);
+    expect(automaticMoves.filter((m) => m.fields.movement_date === originalDate).reduce((sum, m) => sum + Number(m.fields.quantity_change), 0)).toBe(0);
+    expect(automaticMoves.filter((m) => m.fields.movement_date === historicDate).reduce((sum, m) => sum + Number(m.fields.quantity_change), 0)).toBe(-6);
+    expect(await automatic.hand()).toBe(4);
+    const automaticLedger = await ledger(automaticShipment.id);
+    expect(automaticLedger.net).toEqual({ cogs: 45, inventory: -45 });
+    expect(automaticLedger.entries.find((e) => e.name.includes('(reversal)'))?.fields.entry_date).toBe(originalDate);
+    expect(automaticLedger.entries.find((e) => e.name.includes('#2'))?.fields.entry_date).toBe(historicDate);
+
+    const manual = await stocked(10);
+    const manualShipment = await s.records.create(mateo, 'shipment', {
+      name: 'SHP-P8', sales_order: manual.order.id, status: 'Packed', ship_date: today(),
+    });
+    const manualMove = await s.records.create(mateo, 'stock_movement', {
+      name: 'Two by hand', inventory_item: manual.item.id, type: 'Shipment', quantity: 2, movement_date: today(), shipment: manualShipment.id,
+    });
+    await s.records.update(mateo, 'shipment', manualShipment.id, { status: 'Shipped' });
+    await s.records.update(admin, 'inventory_item', manual.item.id, { unit_cost: 20 });
+    await s.records.update(mateo, 'shipment', manualShipment.id, { ship_date: historicDate });
+
+    expect((await find('stock_movement', 'shipment', manualShipment.id)).map((m) => m.id)).toEqual([manualMove.id]);
+    expect((await s.records.get(admin, 'stock_movement', manualMove.id)).fields.movement_date).toBe(today());
+    expect(await manual.hand()).toBe(8);
+    const manualLedger = await ledger(manualShipment.id);
+    expect(manualLedger.net).toEqual({ cogs: 15, inventory: -15 });
+    expect(manualLedger.entries.find((e) => e.name.includes('(reversal)'))?.fields.entry_date).toBe(today());
+    expect(manualLedger.entries.find((e) => e.name.includes('#2'))?.fields.entry_date).toBe(historicDate);
     await reconciles();
   });
 

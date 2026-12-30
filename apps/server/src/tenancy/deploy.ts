@@ -1,4 +1,5 @@
 import type { AppDef, DeployComponent, DeployComponentStatus, DeployComponentType, DeploymentRecord, FieldDef, FilterGroup, ObjectDef, RolePermissions } from '@titoforce/shared';
+import { CURRENCY_DOCUMENTS, CURRENCY_FIELD } from '@titoforce/shared';
 import type { AgentInput } from '../ai/runtime.ts';
 import type { DashboardInput, ReportInput } from '../analytics/reports.ts';
 import type { JoinedTableInput } from '@titoforce/shared';
@@ -270,6 +271,23 @@ async function upsert(db: Db, table: string, row: Record<string, unknown>, keep:
 async function deployObject(s: Services, item: DeployItem, inProduction: boolean): Promise<void> {
   const settings = json(item.row.definition) as unknown as ObjectDef;
   const fields = item.children!.map((f) => json(f.definition) as unknown as FieldDef);
+  const currency = fields.find((f) => f.apiName === CURRENCY_FIELD);
+  if (!settings.isCustom && Object.hasOwn(CURRENCY_DOCUMENTS, item.id) && currency) {
+    const targetCurrency = s.metadata.field(item.id, CURRENCY_FIELD);
+    if (currency.isCustom && (s.metadata.currencies.enabled || (targetCurrency && !targetCurrency.isCustom))) {
+      throw badRequest('Production has a standard currency_code field; a custom field cannot replace it');
+    }
+    if (!currency.isCustom) {
+      const active = s.metadata.currencies.active;
+      const values = currency.options?.map((option) => option.value) ?? [];
+      if (!s.metadata.currencies.enabled || values.length !== active.length || active.some((code) => !values.includes(code))) {
+        throw badRequest('Currency options must match production currency settings; configure the same currencies in both organizations before deploying');
+      }
+      if (targetCurrency?.isCustom) {
+        throw badRequest('Production has a custom currency_code field; remove it before deploying the standard currency field');
+      }
+    }
+  }
   const ordered = (list: FieldDef[]) => list.map((f, i) => ({ ...f, sortOrder: i }));
   if (!inProduction) {
     const taken = s.metadata.list().some((o) => o.keyPrefix === settings.keyPrefix);
@@ -482,7 +500,7 @@ async function assertObjectEmpty(db: Db, object: ObjectDef): Promise<void> {
 }
 
 /** Deletes a component by the same rules as Setup, plus the rule that no data is lost. */
-async function removeComponent(s: Services, { type, id }: ComponentRef): Promise<void> {
+async function removeComponent(s: Services, { type, id }: ComponentRef, preserveAutomationRunHistory = false): Promise<void> {
   const system = systemPrincipal('Deployment');
   switch (type) {
     case 'object': {
@@ -517,7 +535,7 @@ async function removeComponent(s: Services, { type, id }: ComponentRef): Promise
     case 'app':
       return s.apps.delete(system, id);
     case 'automation':
-      return s.automations.delete(id);
+      return s.automations.delete(id, preserveAutomationRunHistory);
     case 'approval_process':
       return s.approvals.deleteProcess(id);
     case 'agent':
@@ -611,7 +629,7 @@ export async function applyDeployment(production: Services, plan: DeploymentPlan
       const rolesBefore = new Map((await staged.users.listRoles()).map((r) => [r.id, r.permissions]));
       const errorsBefore = plan.deletions.length ? await configurationErrors(staged, target) : null;
       const remove = async (list: DeploymentPlan['deletions']) => {
-        for (const d of list) await attempt(d, () => removeComponent(staged, d));
+        for (const d of list) await attempt(d, () => removeComponent(staged, d, d.type === 'automation'));
       };
       // First, so a deployed joined table can take over the name of a deleted one. Everything else goes last, when
       // nothing deployed uses it any more.

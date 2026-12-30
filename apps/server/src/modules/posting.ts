@@ -138,6 +138,7 @@ export class PostingService {
   private metadata: MetadataService;
   private users: UserService;
   private sharing: SharingService;
+  private records: RecordService;
   private events: EventBus;
   private notifications: NotificationService;
   private timer: NodeJS.Timeout | null = null;
@@ -148,6 +149,7 @@ export class PostingService {
     this.metadata = metadata;
     this.users = users;
     this.sharing = sharing;
+    this.records = records;
     this.events = events;
     this.notifications = notifications;
     records.onWrite = (tx, object, id, before, after) => this.enqueueWrite(tx, object, id, before, after);
@@ -301,7 +303,10 @@ export class PostingService {
     const order = shipped && orderId ? await records.getRaw(orderId) : undefined;
     const warehouse = str(doc?.fields.warehouse) ?? str(order?.fields.warehouse);
     const key = shipped ? `${orderId}|${warehouse}` : null;
-    if (key === (state?.key ?? null)) return;
+    const date = str(doc?.fields.ship_date) ?? today();
+    const sameKey = key === (state?.key ?? null);
+    const dateOnlyChange = !!key && sameKey && !!state && date !== state.date;
+    if (sameKey && (!key || !dateOnlyChange)) return;
     const lock = tx.dialect === 'postgres';
     // Two shipments of one order must not both ship its remaining goods.
     if (lock && order) await tx.get('SELECT id FROM records WHERE id = ? FOR UPDATE', [order.id]);
@@ -325,11 +330,31 @@ export class PostingService {
       if (lock) for (const item of [...new Set(items)].sort()) await tx.get('SELECT id FROM records WHERE id = ? FOR UPDATE', [item]);
     };
 
+    if (dateOnlyChange && state) {
+      if (!state.manual) {
+        await lockItems(state.moves.map((m) => m.item));
+        // Restate the stock effect on the corrected date without changing its quantity or booked cost.
+        for (const m of state.moves) {
+          if (await records.getRaw(m.item)) {
+            await move(m.item, 'Return', m.quantity, state.date);
+            await move(m.item, 'Shipment', m.quantity, date);
+          }
+        }
+      }
+      await this.saveState(tx, id, 'stock', object, {
+        ...state,
+        name,
+        ownerId: doc?.ownerId ?? state.ownerId,
+        date,
+      });
+      return;
+    }
+
     if (state?.key && !state.manual) {
       await lockItems(state.moves.map((m) => m.item));
       for (const m of state.moves) if (await records.getRaw(m.item)) await move(m.item, 'Return', m.quantity, later(today(), state.date));
     }
-    const next: StockState = { name, ownerId: doc?.ownerId ?? state?.ownerId ?? null, key, date: str(doc?.fields.ship_date) ?? today(), moves: [], manual: false };
+    const next: StockState = { name, ownerId: doc?.ownerId ?? state?.ownerId ?? null, key, date, moves: [], manual: false };
     if (key) {
       const own = await tx.all<{ id: string }>(
         `SELECT id FROM records WHERE object_api_name = 'stock_movement' AND ${jsonText(tx, 'shipment')} = ? AND id NOT IN (SELECT record_id FROM posting_records)`,
@@ -585,9 +610,19 @@ export class PostingService {
     if (!this.standard(...LEDGER) || objectPermission(principal, 'journal_entry').read !== 'all') throw forbidden('You do not have access to general ledger postings');
     const settings = await this.settings(this.db);
     const pending = await this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM posting_queue');
+    const scopes = await Promise.all(
+      DOCUMENTS.map(async (object) => {
+        const def = this.metadata.get(object);
+        return def ? { object, read: (await this.records.accessScope(principal, def)).read } : null;
+      }),
+    );
+    const visible = scopes.filter((scope) => scope !== null);
     const failed = await this.db.all<{ record_id: string; object_api_name: string; error: string; name: string | null }>(
-      `SELECT q.record_id, q.object_api_name, q.error, r.name FROM posting_queue q LEFT JOIN records r ON r.id = q.record_id
-       WHERE q.error IS NOT NULL ORDER BY q.created_at, q.record_id LIMIT 50`,
+      `SELECT q.record_id, q.object_api_name, q.error, records.name FROM posting_queue q
+       JOIN records ON records.id = q.record_id AND records.object_api_name = q.object_api_name
+       WHERE q.error IS NOT NULL AND (${visible.map(({ read }) => `(q.object_api_name = ? AND (${read.sql}))`).join(' OR ') || '1 = 0'})
+       ORDER BY q.created_at, q.record_id LIMIT 50`,
+      visible.flatMap(({ object, read }) => [object, ...read.params]),
     );
     return {
       enabled: settings.enabled,

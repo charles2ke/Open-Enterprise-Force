@@ -1,19 +1,20 @@
 import {
-  numberFormat,
   type ChartType,
+  CURRENCY_FIELD,
   type DashboardDef,
   type DashboardWidget,
   type DateInterval,
   type FieldDef,
   type FilterGroup,
   type MetricFn,
+  numberFormat,
   type ObjectDef,
   type ReportDef,
   type ReportResult,
   type ReportRow,
 } from '@titoforce/shared';
 import { type Db, parseJson } from '../db/database.ts';
-import { corporateSql } from '../platform/currency.ts';
+import { corporateSql, currencyDocument, isAmount } from '../platform/currency.ts';
 import type { MetadataService } from '../platform/metadata.ts';
 import { isNumericField } from '../platform/metadata.ts';
 import { canSeeField, type Principal } from '../platform/principal.ts';
@@ -87,6 +88,8 @@ export class AnalyticsService {
     const where = await this.records.buildWhere(principal, def, spec.filters ?? null);
     const metricField = spec.metric.fn === 'count' ? null : this.field(def, spec.metric.field!);
     if (metricField) this.assertVisible(principal, def, metricField);
+    const currencyDoc = metricField && isAmount(metricField) ? currencyDocument(this.metadata, object) : null;
+    if (currencyDoc) this.assertVisible(principal, this.metadata.require(currencyDoc), this.metadata.field(currencyDoc, CURRENCY_FIELD)!);
     const metricSql = metricField ? `${spec.metric.fn.toUpperCase()}(${corporateSql(this.db, this.metadata, object, metricField, fieldExpr(this.db, def, metricField.apiName).expr)})` : 'COUNT(*)';
     const format: ReportResult['format'] = metricField && spec.metric.fn !== 'count' ? (numberFormat(metricField) ?? 'number') : 'number';
     const metricLabel = metricField ? `${{ sum: 'Sum', avg: 'Average', min: 'Min', max: 'Max', count: 'Count' }[spec.metric.fn]} of ${metricField.label}` : 'Record count';

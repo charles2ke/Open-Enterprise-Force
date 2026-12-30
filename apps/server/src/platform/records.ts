@@ -366,11 +366,11 @@ export class RecordService {
     if (!rec || !def) throw notFound('Record not found');
     const access = await this.recordAccess(principal, def, rec.id);
     if (!access.read) throw notFound('Record not found');
-    return this.withCurrency(principal, def, this.present(principal, rec, access));
+    return this.withCurrency(principal, def, this.present(principal, rec, access), rec);
   }
 
   /** Adds the currency of their amounts to an object's records, where the principal may see it. */
-  private async withCurrencies(principal: Principal, def: ObjectDef, records: CrmRecord[]): Promise<CrmRecord[]> {
+  private async withCurrencies(principal: Principal, def: ObjectDef, records: CrmRecord[], sourceRecords: CrmRecord[] = records): Promise<CrmRecord[]> {
     const document = currencyDocument(this.metadata, def.apiName);
     if (!document || !records.length) return records;
     if (!canSeeField(principal, document, this.metadata.field(document, CURRENCY_FIELD)!)) return records;
@@ -378,21 +378,25 @@ export class RecordService {
     const parents = new Map<string, CrmRecord>();
     if (document !== def.apiName) {
       const ids = [...new Set(records.map((r) => r.fields[document]).filter((v): v is string => typeof v === 'string'))];
-      for (const part of chunk(ids, 200)) {
-        const rows = await this.db.all<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id IN (${placeholders(part.length)})`, part);
+      const readable = await this.readableIds(principal, document, ids);
+      for (const part of chunk([...readable], 200)) {
+        const rows = await this.db.all<RecordRow>(
+          `SELECT ${COLUMNS} FROM records WHERE object_api_name = ? AND id IN (${placeholders(part.length)})`,
+          [document, ...part],
+        );
         for (const row of rows) parents.set(row.id, rowToRecord(row));
       }
     }
-    return records.map((rec) => {
-      const doc = document === def.apiName ? rec : parents.get(String(rec.fields[document]));
+    return records.map((rec, index) => {
+      const doc = document === def.apiName ? sourceRecords[index] : parents.get(String(rec.fields[document]));
       if (!doc) return rec;
       const code = currencyOf(currencies, doc);
       return { ...rec, currency: { code, rate: rateOn(currencies, code, currencyDate(document, doc)) } };
     });
   }
 
-  private async withCurrency(principal: Principal, def: ObjectDef, record: CrmRecord): Promise<CrmRecord> {
-    return (await this.withCurrencies(principal, def, [record]))[0]!;
+  private async withCurrency(principal: Principal, def: ObjectDef, record: CrmRecord, sourceRecord: CrmRecord = record): Promise<CrmRecord> {
+    return (await this.withCurrencies(principal, def, [record], [sourceRecord]))[0]!;
   }
 
   /** The currency a record's amounts are in; records without one of their own use the corporate currency. */
@@ -487,8 +491,9 @@ export class RecordService {
        FROM records WHERE ${where.sql} ORDER BY ${order} LIMIT ? OFFSET ?`,
       [...edit.params, ...del.params, ...where.params, pageSize, (page - 1) * pageSize],
     );
-    const presented = rows.map((r) => this.present(principal, rowToRecord(r), { edit: !!Number(r.can_edit), delete: !!Number(r.can_delete) }));
-    const records = await this.withCurrencies(principal, def, presented);
+    const sourceRecords = rows.map(rowToRecord);
+    const presented = rows.map((r, i) => this.present(principal, sourceRecords[i]!, { edit: !!Number(r.can_edit), delete: !!Number(r.can_delete) }));
+    const records = await this.withCurrencies(principal, def, presented, sourceRecords);
     return { records, total: Number(total?.c ?? 0), page, pageSize, refs: await this.resolveRefs(principal, records) };
   }
 
@@ -955,7 +960,7 @@ export class RecordService {
 
   /** Re-checks access after a write: automations may have changed the owner or fields that sharing rules match. */
   private async presentCurrent(principal: Principal, def: ObjectDef, rec: CrmRecord): Promise<CrmRecord> {
-    return this.withCurrency(principal, def, this.present(principal, rec, await this.recordAccess(principal, def, rec.id)));
+    return this.withCurrency(principal, def, this.present(principal, rec, await this.recordAccess(principal, def, rec.id)), rec);
   }
 
   async update(principal: Principal, object: string, id: string, input: RecordData, opts: WriteOptions = {}): Promise<CrmRecord> {
@@ -1022,7 +1027,7 @@ export class RecordService {
     const changed = new Set<string>();
     for (const k of new Set([...Object.keys(current.fields), ...Object.keys(fields)])) if (!same(current.fields[k], fields[k])) changed.add(k);
     if (newOwner !== current.ownerId) changed.add('owner_id');
-    if (!changed.size) return this.withCurrency(principal, def, this.present(principal, current, access));
+    if (!changed.size) return this.withCurrency(principal, def, this.present(principal, current, access), current);
     if ([...changed].some((k) => k !== 'owner_id' && k !== 'memo' && def.fields.some((f) => f.apiName === k && !f.isCustom && !isComputedField(f)))) {
       await this.assertNotPosted(this.db, object, id, 'changed');
     }
@@ -1179,6 +1184,7 @@ export class RecordService {
         const current = await plan();
         if ([...current.parents].some((parent) => !before.parents.has(parent))) return undefined;
         for (const rec of current.deleted) {
+          await this.assertNotPosted(tx, rec.object, rec.id, 'deleted');
           if (rec.object === 'journal_line' && this.isStandardJournal()) await this.assertMutableLine(tx, rec.fields);
           if (rec.object === 'goods_receipt' && this.isStandardObject(rec.object)) this.assertMutableReceipt();
         }

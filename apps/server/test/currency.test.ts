@@ -164,12 +164,30 @@ describe('several currencies', () => {
     expect(await total()).toBe(225);
   });
 
+  it('recalculates corporate child amounts rolled up onto foreign-currency documents', async () => {
+    await s.metadata.addField('account', { apiName: 'rollup_invoice', label: 'Rollup invoice', type: 'lookup', referenceTo: 'invoice' });
+    await s.metadata.addField('account', { apiName: 'corporate_amount', label: 'Corporate amount', type: 'currency' });
+    await s.metadata.addField('invoice', { apiName: 'account_amount', label: 'Account amount', type: 'rollup', formulaType: 'currency', rollup: { childObject: 'account', relationshipField: 'rollup_invoice', fn: 'sum', field: 'corporate_amount' } });
+    const inv = await s.records.create(admin, 'invoice', { name: 'INV-CORPORATE-CHILD', account: account.id, status: 'Draft', invoice_date: '2025-03-10', currency_code: 'EUR' });
+    await s.records.create(admin, 'account', { name: 'Corporate child', rollup_invoice: inv.id, corporate_amount: 100 });
+    const total = async () => (await s.records.get(admin, 'invoice', inv.id)).fields.account_amount;
+    expect(await total()).toBe(80);
+    const date = isoDate(new Date());
+    try {
+      await s.currency.setRate({ currency: 'EUR', startDate: date, rate: 2 });
+      expect(await total()).toBe(50);
+    } finally {
+      await s.currency.deleteRate('EUR', date);
+    }
+    expect(await total()).toBe(80);
+  });
+
   it('converts the forecast and open balances', async () => {
     const today = isoDate(new Date());
-    const before = [(await s.sales.forecast(admin)).totals.pipeline, (await s.finance.summary(admin)).receivables!.open];
+    const before = [(await s.sales.forecast(admin)).totals!.pipeline, (await s.finance.summary(admin)).receivables!.open];
     await s.records.create(admin, 'opportunity', { name: 'Now', account: account.id, stage: 'Prospecting', close_date: today, amount: 100, currency_code: 'EUR' });
     await invoice({ name: 'INV-NOW', invoice_date: today, currency_code: 'EUR' }, 100);
-    expect((await s.sales.forecast(admin)).totals.pipeline).toBeCloseTo(before[0]! + 125, 2);
+    expect((await s.sales.forecast(admin)).totals!.pipeline).toBeCloseTo(before[0]! + 125, 2);
     expect((await s.finance.summary(admin)).receivables!.open).toBeCloseTo(before[1]! + 125, 2);
   });
 
@@ -190,8 +208,12 @@ describe('several currencies', () => {
     const seen = await s.records.get(restricted, 'invoice', inv.id);
     expect(seen.currency).toBeUndefined();
     expect(seen.fields).not.toHaveProperty('currency_code');
+    expect((await s.finance.summary(restricted)).receivables).toBeNull();
     const line = (await s.records.query(restricted, 'invoice_line', { filters: { match: 'all', rules: [{ field: 'invoice', op: 'eq', value: inv.id }] } })).records[0]!;
     expect(line.currency).toBeUndefined();
+
+    const restrictedOpportunity: Principal = { ...benjamin, permissions: { ...role.permissions, fields: { ...role.permissions.fields, opportunity: { currency_code: 'none' } } } };
+    expect((await s.sales.forecast(restrictedOpportunity)).totals).toBeNull();
 
     const app = await buildApp(s);
     try {

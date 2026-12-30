@@ -37,7 +37,7 @@ export default function Forecast() {
   const { def } = useObjectDef('opportunity');
   const q = useQuery({
     queryKey: ['forecast', groupBy, months],
-    queryFn: () => api.get<{ rows: ForecastRow[]; totals: ForecastRow; truncated: boolean; matchingCount: number }>(`/api/forecast?groupBy=${groupBy}&months=${months}`),
+    queryFn: () => api.get<{ rows: ForecastRow[]; totals: ForecastRow | null; truncated: boolean; matchingCount: number }>(`/api/forecast?groupBy=${groupBy}&months=${months}`),
   });
   const set = (patch: Record<string, string>) => {
     const next = new URLSearchParams(params);

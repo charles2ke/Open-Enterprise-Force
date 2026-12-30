@@ -223,7 +223,13 @@ export function RealtimeProvider({ userId, children }: { userId: string; childre
     client.start({
       onRecords: refreshRecords,
       onNotification: () => void qc.invalidateQueries({ queryKey: ['notifications'] }),
-      onMetadata: () => void invalidateMetadata(qc),
+      onMetadata: () => {
+        void Promise.all([
+          qc.invalidateQueries({ queryKey: ['session'] }),
+          invalidateMetadata(qc),
+          invalidateRecordData(qc),
+        ]);
+      },
       onReconnected: () => {
         refreshRecords();
         void qc.invalidateQueries({ queryKey: ['notifications'] });

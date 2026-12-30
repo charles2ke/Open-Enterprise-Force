@@ -41,7 +41,7 @@ function fixture() {
     objects: { '*': FULL_ACCESS }, fields: {},
   };
   const principal: Principal = { type: 'user', userId: 'u', name: 'User', permissions };
-  return { defs, finance, principal, permissions, query };
+  return { defs, metadata, finance, principal, permissions, query };
 }
 
 function expectOnlyOmitted(summary: Awaited<ReturnType<FinanceService['summary']>>, section: Section) {
@@ -98,5 +98,14 @@ describe('finance summary field permissions', () => {
     expectOnlyOmitted(await finance.summary(principal, today), 'cashFlow');
     permissions.fields = { payment: { amount: 'read' } };
     expect((await finance.summary(principal, today)).cashFlow).not.toBeNull();
+  });
+
+  it('omits currency-dependent totals when currency metadata is unavailable', async () => {
+    const { finance, principal, metadata } = fixture();
+    metadata.currencies = { ...metadata.currencies, enabled: true };
+    const summary = await finance.summary(principal, today);
+    expect(summary.receivables).toBeNull();
+    expect(summary.payables).toBeNull();
+    expect(summary.cashFlow).toBeNull();
   });
 });

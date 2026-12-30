@@ -392,6 +392,8 @@ All screenshots show the demo company. Select one to see it full size, or step t
   - **Deploy** compares a sandbox with production component by component: objects and fields, page layouts,
     translations, apps, automations, approval processes, agents, reports, dashboards, joined tables, roles (with their field
     permissions) and sharing rules. You choose what to copy to production, and every deployment is recorded.
+    Currency settings and rates are managed separately: a document's standard currency options can be deployed only
+    when they match production's active currencies. A document currency field present only in production is retained.
 - **Real-time collaboration**: pages update as soon as someone changes a record, a notification arrives or an
   administrator changes the configuration.
   - Record pages show who else is viewing the record and which field someone is editing. Only people who can read the

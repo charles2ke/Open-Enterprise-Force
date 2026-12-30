@@ -208,7 +208,7 @@ export class CurrencyService {
     await this.metadata.load();
     const objects = this.metadata
       .list()
-      .filter((def) => def.fields.some((f) => f.rollup && currencyDocument(this.metadata, f.rollup.childObject)))
+      .filter((def) => def.fields.some((f) => f.rollup && (currencyDocument(this.metadata, def.apiName) || currencyDocument(this.metadata, f.rollup.childObject))))
       .map((def) => def.apiName);
     // Documents first: other objects may add up their recalculated amounts.
     objects.sort((a, b) => Number(b in CURRENCY_DOCUMENTS) - Number(a in CURRENCY_DOCUMENTS));

@@ -3,6 +3,7 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import { parseJson } from '../src/db/database.ts';
+import { currencyDocument } from '../src/platform/currency.ts';
 import type { Services } from '../src/services.ts';
 import { Platform } from '../src/tenancy/platform.ts';
 import { createTestPlatform } from './helpers.ts';
@@ -380,6 +381,26 @@ describe('deploying from a sandbox', () => {
       return out;
     };
 
+    it('clears automation run history on ordinary deletion', async () => {
+      const automation = await ok(
+        call('admin', 'POST', '/api/automations', {
+          name: 'Ordinary delete',
+          object: 'account',
+          trigger: { type: 'created' },
+          conditions: null,
+          actions: [{ type: 'update_record', fields: { description: 'Updated' } }],
+          active: true,
+        }),
+      );
+      await production.db.run(
+        'INSERT INTO automation_runs (id, automation_id, record_id, status, detail, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ['arn_ordinary_delete', automation.id, null, 'success', JSON.stringify({ actions: [] }), null, '2025-01-01T00:00:00.000Z'],
+      );
+
+      expect((await call('admin', 'DELETE', `/api/automations/${automation.id}`)).statusCode).toBe(200);
+      expect(await production.automations.runs({ automationId: automation.id })).toEqual([]);
+    });
+
     it('deletes selected components only production has, and puts them back when undone', async () => {
       await ok(call('admin', 'POST', '/api/objects', { label: 'Old Thing', pluralLabel: 'Old Things' }));
       const automation = await ok(
@@ -390,6 +411,13 @@ describe('deploying from a sandbox', () => {
       expect(find(listed, 'object', 'old_thing')!.status).toBe('production_only');
       expect(find(listed, 'field', 'account.legacy_code')).toMatchObject({ status: 'production_only', label: 'Legacy Code', objectLabel: 'Account' });
       const before = await configuration();
+      await production.db.run(
+        'INSERT INTO automation_runs (id, automation_id, record_id, status, detail, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ['arn_preserved_deployment', productionAutomation, null, 'success', JSON.stringify({ actions: [] }), null, '2025-01-01T00:00:00.000Z'],
+      );
+      const historyBefore = await production.automations.runs({ automationId: productionAutomation });
+      expect(historyBefore).toHaveLength(1);
+      expect(historyBefore[0]!.automationName).toBe('Production only');
 
       const res = await run([], [{ type: 'object', id: 'old_thing' }, { type: 'field', id: 'account.legacy_code' }, { type: 'automation', id: productionAutomation }]);
       expect(res.statusCode, res.body).toBe(201);
@@ -398,11 +426,15 @@ describe('deploying from a sandbox', () => {
       expect(production.metadata.get('old_thing')).toBeUndefined();
       expect(production.metadata.require('account').fields.map((f) => f.apiName)).not.toContain('legacy_code');
       expect(await production.db.all('SELECT id FROM automations WHERE id IN (?, ?)', [automation.id, productionAutomation])).toEqual([]);
+      expect(await production.automations.runs({ automationId: productionAutomation })).toMatchObject([
+        { id: 'arn_preserved_deployment', automationId: productionAutomation, automationName: '(deleted)' },
+      ]);
 
       expect((await undo(deployment.id, 'maria')).statusCode).toBe(403);
       const undone = await undo(deployment.id);
       expect(undone.statusCode, undone.body).toBe(201);
       expect(await configuration()).toEqual(before);
+      expect(await production.automations.runs({ automationId: productionAutomation })).toEqual(historyBefore);
       const [last, original] = await history();
       expect(last).toMatchObject({ status: 'succeeded', undoOf: deployment.id, canUndo: false });
       expect(last!.components).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'object', id: 'old_thing', action: 'restore' }), expect.objectContaining({ id: automation.id, action: 'restore' })]));
@@ -458,6 +490,63 @@ describe('deploying from a sandbox', () => {
 
       expect((await run([], [{ type: 'object', id: 'contact' }])).json().error.message).toMatch(/is not a component that only production has/);
       expect((await run([], [])).statusCode).toBe(400);
+    });
+
+    it('requires document currency options to match production settings before deploying', async () => {
+      const configure = (who: string, currency: string) => call(who, 'PUT', '/api/currencies', { add: [{ currency, rate: 1.2 }] });
+      expect([200, 204, 404]).toContain((await call('sandbox', 'DELETE', '/api/objects/opportunity/fields/next_step_copy')).statusCode);
+      const single = await call('admin', 'POST', '/api/sandboxes', { name: 'single-currency', type: 'developer' });
+      expect(single.statusCode, single.body).toBe(202);
+      await platform.idle();
+      await signIn('single', 'admin@titoforce.example', 'default--single-currency');
+      expect((await configure('sandbox', 'EUR')).statusCode).toBe(200);
+      expect((await call('sandbox', 'PATCH', '/api/objects/opportunity', { description: 'Sandbox changes' })).statusCode).toBe(200);
+      expect((await call('sandbox', 'PATCH', '/api/objects/contact', { description: 'Contact changes' })).statusCode).toBe(200);
+      const before = production.metadata.require('opportunity');
+      const contactBefore = production.metadata.require('contact');
+
+      const disabled = await deploy([{ type: 'object', id: 'contact' }, { type: 'object', id: 'opportunity' }]);
+      expect(disabled.statusCode).toBe(400);
+      expect(disabled.json().error.message).toContain('Currency options must match production currency settings');
+      expect(production.metadata.require('opportunity')).toEqual(before);
+      expect(production.metadata.require('contact')).toEqual(contactBefore);
+      expect(production.metadata.field('opportunity', 'currency_code')).toBeUndefined();
+
+      expect((await configure('admin', 'GBP')).statusCode).toBe(200);
+      expect((await call('single', 'PATCH', '/api/objects/opportunity', { description: 'Single-currency change' })).statusCode).toBe(200);
+      const singleDeploy = () => call('admin', 'POST', `/api/sandboxes/${single.json().id}/deploy`, { components: [{ type: 'object', id: 'opportunity' }] });
+      const retained = await singleDeploy();
+      expect(retained.statusCode, retained.body).toBe(201);
+      expect(production.metadata.field('opportunity', 'currency_code')).toMatchObject({ isCustom: false, options: [{ value: 'USD' }, { value: 'GBP' }] });
+      expect(currencyDocument(production.metadata, 'opportunity')).toBe('opportunity');
+      expect(production.metadata.require('opportunity').description).toBe('Single-currency change');
+      expect((await call('single', 'POST', '/api/objects/opportunity/fields', { label: 'Currency Code', type: 'picklist', options: [{ value: 'USD' }, { value: 'EUR' }] })).statusCode).toBe(201);
+      const customCollision = await singleDeploy();
+      expect(customCollision.statusCode).toBe(400);
+      expect(customCollision.json().error.message).toContain('a custom field cannot replace it');
+      expect(production.metadata.field('opportunity', 'currency_code')!.options!.map((o) => o.value)).toEqual(['USD', 'GBP']);
+      expect(currencyDocument(production.metadata, 'opportunity')).toBe('opportunity');
+      const different = await deploy([{ type: 'object', id: 'opportunity' }]);
+      expect(different.statusCode).toBe(400);
+      expect(production.metadata.field('opportunity', 'currency_code')!.options!.map((o) => o.value)).toEqual(['USD', 'GBP']);
+      expect(production.metadata.require('opportunity').description).toBe('Single-currency change');
+
+      expect((await configure('admin', 'EUR')).statusCode).toBe(200);
+      const missingProductionOption = await deploy([{ type: 'object', id: 'opportunity' }]);
+      expect(missingProductionOption.statusCode).toBe(400);
+      expect(production.metadata.field('opportunity', 'currency_code')!.options!.map((o) => o.value)).toEqual(['USD', 'GBP', 'EUR']);
+
+      expect((await configure('sandbox', 'GBP')).statusCode).toBe(200);
+      const matching = await deploy([{ type: 'object', id: 'opportunity' }]);
+      expect(matching.statusCode, matching.body).toBe(201);
+      expect(production.metadata.require('opportunity').description).toBe('Sandbox changes');
+      expect(production.metadata.field('opportunity', 'currency_code')!.options!.map((o) => o.value)).toEqual(['USD', 'EUR', 'GBP']);
+
+      expect((await call('sandbox', 'POST', '/api/objects', { label: 'Currency Note', pluralLabel: 'Currency Notes' })).statusCode).toBe(201);
+      expect((await call('sandbox', 'POST', '/api/objects/currency_note/fields', { label: 'Currency Code', type: 'text' })).statusCode).toBe(201);
+      const custom = await deploy([{ type: 'object', id: 'currency_note' }]);
+      expect(custom.statusCode, custom.body).toBe(201);
+      expect(production.metadata.field('currency_note', 'currency_code')).toMatchObject({ isCustom: true, type: 'text' });
     });
   });
 });

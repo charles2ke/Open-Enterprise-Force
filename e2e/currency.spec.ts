@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { PASSWORD, snap } from './helpers.ts';
 
 // Several currencies can't be turned off again, so this runs in an organization of its own.
-test('an administrator adds a currency and works with documents in it', async ({ page }) => {
+test('an administrator adds a currency, refreshes rate changes across tabs, and works with documents in it', async ({ page }) => {
   test.setTimeout(90_000);
   const slug = `currency-${Date.now() % 1_000_000}`;
   const headers = { 'x-tito-org': slug };
@@ -56,6 +56,57 @@ test('an administrator adds a currency and works with documents in it', async ({
   await expect(page.getByText('€1,000').first()).toBeVisible();
   await expect(page.getByText('$1.4K')).toBeVisible();
   await snap(page, '26c-kanban-currencies');
+
+  const beforeResponse = await page.request.get('/api/currencies', { headers });
+  expect(beforeResponse.ok()).toBe(true);
+  const before = (await beforeResponse.json()) as {
+    corporate: string;
+    active: string[];
+    enabled: boolean;
+    rates: { currency: string; startDate: string; rate: number }[];
+  };
+  expect(before.rates.find((r) => r.currency === 'EUR' && r.startDate === '2025-03-01')?.rate).toBe(1.25);
+
+  // A second tab must refresh both its session and converted totals after a rate-only metadata update.
+  const other = await page.context().newPage();
+  try {
+    const realtimeReady = new Promise<void>((resolve) => {
+      other.on('websocket', (socket) => {
+        if (!socket.url().includes('/api/realtime')) return;
+        socket.on('framereceived', ({ payload }) => {
+          if (typeof payload === 'string' && payload.includes('"type":"ready"')) resolve();
+        });
+      });
+    });
+    await other.goto(`/o/opportunity?org=${slug}`);
+    await other.getByRole('radio', { name: 'Kanban' }).click();
+    await expect(other.getByText('$1.4K')).toBeVisible();
+    await realtimeReady;
+
+    await page.goto('/setup/currencies');
+    const euroRates = page.getByRole('region', { name: 'EUR' });
+    await euroRates.getByLabel('Starting on').fill('2025-03-01');
+    await euroRates.getByLabel('Value of 1 EUR in USD').fill('2');
+    const sessionRefresh = other.waitForResponse((response) => response.url().endsWith('/api/auth/session') && response.request().method() === 'GET');
+    await euroRates.getByRole('button', { name: 'Set rate' }).click();
+    const refreshedSessionResponse = await sessionRefresh;
+    expect(refreshedSessionResponse.ok()).toBe(true);
+    expect(((await refreshedSessionResponse.json()) as { currency: { corporate: string; active: string[]; enabled: boolean } }).currency).toEqual({
+      corporate: before.corporate,
+      active: before.active,
+      enabled: before.enabled,
+    });
+    await expect(other.getByText('$2.1K')).toBeVisible();
+
+    const afterResponse = await page.request.get('/api/currencies', { headers });
+    expect(afterResponse.ok()).toBe(true);
+    const after = (await afterResponse.json()) as typeof before;
+    expect(after).toMatchObject({ corporate: before.corporate, active: before.active, enabled: before.enabled });
+    expect(after.rates.find((r) => r.currency === 'EUR' && r.startDate === '2025-03-01')?.rate).toBe(2);
+  } finally {
+    await other.close();
+  }
+
   await page.goto('/forecast');
-  await expect(page.getByText('$1,350').first()).toBeVisible();
+  await expect(page.getByText('$2,100').first()).toBeVisible();
 });

@@ -184,6 +184,43 @@ describe('ledger and receipt immutability', () => {
     await expect(s.records.delete(admin, 'goods_receipt', unprocessed.id, { silent: true })).rejects.toThrow(/goods receipt/i);
   });
 
+  it('blocks deleting an inventory item whose cascade includes automatically posted shipment movements', async () => {
+    const warehouse = (await s.records.query(admin, 'warehouse', { pageSize: 1 })).records[0]!;
+    const customer = (await s.records.query(admin, 'account', { pageSize: 1 })).records[0]!;
+    const product = await create('product', { name: `Cascade protection ${Date.now()}`, list_price: 20, active: true });
+    const inventory = await create('inventory_item', {
+      name: `${product.name} · test`, product: product.id, warehouse: warehouse.id, unit_cost: 7.5,
+    });
+    await create('stock_movement', {
+      name: 'Opening stock', inventory_item: inventory.id, type: 'Receipt', quantity: 5, movement_date: '2025-01-01',
+    });
+    const order = await create('sales_order', {
+      name: `Cascade protection ${Date.now()}`, account: customer.id, status: 'Confirmed', warehouse: warehouse.id, order_date: '2025-01-01',
+    });
+    await create('sales_order_line', { name: 'Test item', sales_order: order.id, product: product.id, quantity: 2, unit_price: 20 });
+    const shipment = await create('shipment', { name: `Cascade protection ${Date.now()}`, sales_order: order.id, status: 'Packed' });
+    await s.records.update(admin, 'shipment', shipment.id, { status: 'Shipped' }, { silent: true });
+    await s.posting.drain();
+
+    const postings = await s.db.all<{ record_id: string; kind: string }>(
+      'SELECT record_id, kind FROM posting_records WHERE source_id = ? ORDER BY kind, record_id',
+      [shipment.id],
+    );
+    expect(postings.map((row) => row.kind)).toEqual(expect.arrayContaining(['gl', 'stock']));
+    const movementId = postings.find((row) => row.kind === 'stock')!.record_id;
+    await expect(s.records.delete(admin, 'inventory_item', inventory.id, { silent: true }))
+      .rejects.toThrow(/stock movement was posted automatically/i);
+
+    expect(await s.records.getRaw(inventory.id)).toBeDefined();
+    expect(await s.records.getRaw(movementId)).toBeDefined();
+    expect((await s.records.get(admin, 'shipment', shipment.id)).fields.status).toBe('Shipped');
+    for (const posting of postings.filter((row) => row.kind === 'gl')) {
+      expect(await s.records.getRaw(posting.record_id)).toBeDefined();
+    }
+    expect(await s.db.all('SELECT record_id, kind FROM posting_records WHERE source_id = ? ORDER BY kind, record_id', [shipment.id]))
+      .toEqual(postings);
+  });
+
   it('serializes posting against a concurrent line insertion and revalidates the latest totals', async () => {
     const { e } = await balanced('Posting race');
     let entered!: () => void;

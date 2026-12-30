@@ -1,0 +1,57 @@
+import { CURRENCY_FIELD, type RolePermissions } from '@titoforce/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { AnalyticsService } from '../src/analytics/reports.ts';
+import type { Db } from '../src/db/database.ts';
+import { currencyField } from '../src/platform/currency.ts';
+import type { MetadataService } from '../src/platform/metadata.ts';
+import { FULL_ACCESS, type Principal } from '../src/platform/principal.ts';
+import type { RecordService } from '../src/platform/records.ts';
+import { operationsObjects } from '../src/seed/objects.ts';
+
+function fixture() {
+  const defs = new Map(operationsObjects().map((def) => [def.apiName, structuredClone(def)]));
+  defs.get('invoice')!.fields.push(currencyField(['USD', 'EUR']));
+  const metadata = {
+    currencies: { enabled: true, corporate: 'USD' },
+    get: (object: string) => defs.get(object),
+    require: (object: string) => defs.get(object)!,
+    field: (object: string, field: string) => defs.get(object)?.fields.find((f) => f.apiName === field),
+  } as unknown as MetadataService;
+  const db = {
+    dialect: 'sqlite',
+    get: vi.fn(async () => ({ v: 42 })),
+    all: vi.fn(async () => []),
+  } as unknown as Db;
+  const records = {
+    buildWhere: vi.fn(async () => ({ sql: '1 = 1', params: [] })),
+  } as unknown as RecordService;
+  const analytics = new AnalyticsService(db, metadata, records);
+  const permissions: RolePermissions = {
+    setup: false,
+    viewSensitive: false,
+    manageAutomations: false,
+    manageAgents: false,
+    objects: { '*': FULL_ACCESS },
+    fields: { invoice: { [CURRENCY_FIELD]: 'none' } },
+  };
+  const principal: Principal = { type: 'user', userId: 'u', name: 'User', permissions };
+  return { analytics, db, principal, permissions };
+}
+
+describe('report currency field permissions', () => {
+  it.each([
+    ['invoice', 'balance_due'],
+    ['invoice_line', 'unit_price'],
+  ])('does not aggregate %s monetary amounts when its document currency is hidden', async (object, field) => {
+    const { analytics, db, principal } = fixture();
+    await expect(analytics.aggregate(principal, object, { metric: { fn: 'sum', field } })).rejects.toMatchObject({ status: 403 });
+    expect(db.get).not.toHaveBeenCalled();
+  });
+
+  it('allows the converted monetary aggregate when the document currency is readable', async () => {
+    const { analytics, db, principal, permissions } = fixture();
+    permissions.fields!.invoice![CURRENCY_FIELD] = 'read';
+    await expect(analytics.aggregate(principal, 'invoice_line', { metric: { fn: 'sum', field: 'unit_price' } })).resolves.toMatchObject({ total: 42, format: 'currency' });
+    expect(db.get).toHaveBeenCalledOnce();
+  });
+});

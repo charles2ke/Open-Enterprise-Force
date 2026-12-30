@@ -165,19 +165,23 @@ export class SalesService {
     const token = newId('cnv');
     const claimed = await this.db.run('INSERT INTO lead_conversion_claims (lead_id, token, claimed_at) VALUES (?, ?, ?) ON CONFLICT (lead_id) DO NOTHING', [leadId, token, nowIso()]);
     if (claimed.changes) return token;
-    const stale = await this.db.get<{ token: string | null; created: unknown }>('SELECT token, created FROM lead_conversion_claims WHERE lead_id = ? AND (claimed_at IS NULL OR claimed_at < ?)', [
+    const stale = await this.db.get<{ token: string | null; claimed_at: string | null; created: unknown }>('SELECT token, claimed_at, created FROM lead_conversion_claims WHERE lead_id = ? AND (claimed_at IS NULL OR claimed_at < ?)', [
       leadId,
       new Date(Date.now() - STALE_CLAIM_MS).toISOString(),
     ]);
     // Only one caller takes over, and a conversion that is alive after all finds its token gone and undoes itself.
     const taken =
       stale &&
-      (await this.db.run(`UPDATE lead_conversion_claims SET token = ?, claimed_at = ? WHERE lead_id = ? AND ${stale.token === null ? 'token IS NULL' : 'token = ?'}`, [
-        token,
-        nowIso(),
-        leadId,
-        ...(stale.token === null ? [] : [stale.token]),
-      ]));
+      (await this.db.run(
+        `UPDATE lead_conversion_claims SET token = ?, claimed_at = ? WHERE lead_id = ? AND ${stale.token === null ? 'token IS NULL' : 'token = ?'} AND ${stale.claimed_at === null ? 'claimed_at IS NULL' : 'claimed_at = ?'}`,
+        [
+          token,
+          nowIso(),
+          leadId,
+          ...(stale.token === null ? [] : [stale.token]),
+          ...(stale.claimed_at === null ? [] : [stale.claimed_at]),
+        ],
+      ));
     if (!stale || !taken?.changes) throw conflict('This lead is already being converted');
     try {
       const lead = await this.records.getRaw(leadId);
@@ -197,7 +201,7 @@ export class SalesService {
   }
 
   /** Pipeline forecast grouped by close month or owner, from the opportunities the principal can read. */
-  async forecast(principal: Principal, opts: { groupBy?: 'month' | 'owner'; months?: number } = {}): Promise<{ rows: ForecastRow[]; totals: ForecastRow; truncated: boolean; matchingCount: number }> {
+  async forecast(principal: Principal, opts: { groupBy?: 'month' | 'owner'; months?: number } = {}): Promise<{ rows: ForecastRow[]; totals: ForecastRow | null; truncated: boolean; matchingCount: number }> {
     const def = this.metadata.require('opportunity');
     const months = Math.min(Math.max(opts.months ?? 6, 1), 24);
     const start = new Date();
@@ -231,7 +235,12 @@ export class SalesService {
     }
     const totals: ForecastRow = { key: 'total', label: 'Total', pipeline: 0, bestCase: 0, commit: 0, weighted: 0, closedWon: 0, count: 0 };
     const hasCategory = def.fields.some((x) => x.apiName === 'forecast_category');
+    let currencyUnavailable = false;
     for (const r of opportunities) {
+      if (this.metadata.currencies?.enabled === true && (!r.currency || !Number.isFinite(r.currency.rate) || r.currency.rate <= 0)) {
+        currencyUnavailable = true;
+        continue;
+      }
       const amount = Number(r.fields.amount ?? 0) * (r.currency?.rate ?? 1);
       const stage = String(r.fields.stage ?? '');
       const probability = Number(r.fields.probability ?? 0);
@@ -261,6 +270,7 @@ export class SalesService {
       weighted: cents(row.weighted),
       closedWon: cents(row.closedWon),
     });
+    if (currencyUnavailable) return { rows: [], totals: null, truncated: opportunities.length < matchingCount, matchingCount };
     return { rows: [...rows.values()].map(round), totals: round(totals), truncated: opportunities.length < matchingCount, matchingCount };
   }
 }

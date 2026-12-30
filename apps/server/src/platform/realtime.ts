@@ -134,7 +134,6 @@ export class RealtimeHub {
   }
 
   recordChanged(event: RecordChangeEvent): void {
-    if (!this.clients.size && !this.peers.size) return;
     this.pending.push(event);
     if (!this.timer) {
       this.timer = setTimeout(() => void this.flush(), FLUSH_MS);
@@ -148,12 +147,10 @@ export class RealtimeHub {
     this.timer = null;
     const events = this.pending.splice(0);
     if (events.length) {
-      if (this.peers.size) {
-        this.publish?.({
-          kind: 'records',
-          changes: events.map((e) => ({ type: e.type, object: e.object, record: e.type === 'deleted' ? e.record : { id: e.record.id }, previous: e.previous, by: e.principal.userId ?? null })),
-        });
-      }
+      this.publish?.({
+        kind: 'records',
+        changes: events.map((e) => ({ type: e.type, object: e.object, record: e.type === 'deleted' ? e.record : { id: e.record.id }, previous: e.previous, by: e.principal.userId ?? null })),
+      });
       this.delivering = this.delivering.then(() => this.deliver(events)).catch((err) => console.error('[realtime] sending record changes failed', err));
     }
     return this.delivering;

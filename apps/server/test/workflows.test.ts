@@ -177,6 +177,34 @@ describe('sales', () => {
     await s.records.get(maria, 'account', accounts.records[0]!.id);
     expect(await s.db.get('SELECT lead_id FROM lead_conversion_claims WHERE lead_id = ?', [lead.id])).toBeUndefined();
   });
+
+  it('does not take over a stale claim after its heartbeat advances', async () => {
+    const lead = await s.records.create(maria, 'lead', { first_name: 'Heartbeat', last_name: 'Lead', company: 'Heartbeat Labs', status: 'Qualified' });
+    const orphan = await s.records.create(maria, 'account', { name: 'Heartbeat Labs' });
+    await s.db.run("INSERT INTO lead_conversion_claims (lead_id, token, claimed_at, created) VALUES (?, 'active', ?, ?)", [
+      lead.id,
+      new Date(Date.now() - 10 * 60_000).toISOString(),
+      JSON.stringify([orphan.id]),
+    ]);
+
+    const run = s.db.run.bind(s.db);
+    const heartbeat = new Date().toISOString();
+    const spy = vi.spyOn(s.db, 'run').mockImplementation(async (sql, params) => {
+      if (sql.startsWith('UPDATE lead_conversion_claims SET token =')) {
+        await run('UPDATE lead_conversion_claims SET claimed_at = ? WHERE lead_id = ?', [heartbeat, lead.id]);
+      }
+      return run(sql, params);
+    });
+    try {
+      await expect(s.sales.convertLead(maria, lead.id)).rejects.toMatchObject({ status: 409 });
+      expect(await s.db.get('SELECT token, claimed_at FROM lead_conversion_claims WHERE lead_id = ?', [lead.id])).toEqual({ token: 'active', claimed_at: heartbeat });
+      await expect(s.records.get(maria, 'account', orphan.id)).resolves.toBeDefined();
+    } finally {
+      spy.mockRestore();
+      await s.db.run('DELETE FROM lead_conversion_claims WHERE lead_id = ?', [lead.id]);
+      await s.records.delete(maria, 'account', orphan.id);
+    }
+  });
 });
 
 describe('dashboards', () => {

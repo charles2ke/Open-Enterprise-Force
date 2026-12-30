@@ -137,10 +137,10 @@ export class AutomationService {
     return this.get(id);
   }
 
-  async delete(id: string): Promise<void> {
+  async delete(id: string, preserveRunHistory = false): Promise<void> {
     await this.get(id);
     await this.db.run('DELETE FROM automations WHERE id = ?', [id]);
-    await this.db.run('DELETE FROM automation_runs WHERE automation_id = ?', [id]);
+    if (!preserveRunHistory) await this.db.run('DELETE FROM automation_runs WHERE automation_id = ?', [id]);
     this.cache = null;
     this.onChange?.();
   }
