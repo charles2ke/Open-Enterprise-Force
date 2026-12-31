@@ -34,6 +34,10 @@ import { type BuildContext, fieldExpr, filterSql, searchTermsSql, sortSql } from
 import { type OwnerRoleCache, type Predicate, type SharingService, sharedRecordsSql } from './sharing.ts';
 import type { UserService } from './users.ts';
 
+export async function lockShipmentPosting(tx: Db, shipmentId: string): Promise<void> {
+  if (tx.dialect === 'postgres') await tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [`shipment-posting:${shipmentId}`]);
+}
+
 interface RecordRow {
   id: string;
   object_api_name: string;
@@ -903,6 +907,20 @@ export class RecordService {
     }
   }
 
+  private async assertManualShipmentMovement(tx: Db, object: string, fields: RecordData, previous?: RecordData): Promise<void> {
+    if (this.writesPostings || object !== 'stock_movement' || !this.isStandardObject(object) || !this.isStandardObject('shipment')) return;
+    const shipment = fields.shipment;
+    if (typeof shipment !== 'string' || shipment === previous?.shipment) return;
+    await lockShipmentPosting(tx, shipment);
+    const row = await tx.get<{ excluded: number; state: unknown }>(
+      "SELECT excluded, state FROM posting_documents WHERE record_id = ? AND kind = 'stock'", [shipment],
+    );
+    const state = parseJson<{ key?: string | null; manual?: boolean } | null>(row?.state, null);
+    if (row && !Number(row.excluded) && state?.key && !state.manual) {
+      throw badRequest('Stock movements cannot be added to an automatically posted shipment');
+    }
+  }
+
   private assertMutableReceipt(): never {
     throw badRequest('A goods receipt cannot be changed or deleted');
   }
@@ -960,6 +978,7 @@ export class RecordService {
     if (!opts.allowDuplicates) await this.checkDuplicates(principal, def, fields, null);
 
     await this.db.transaction(async (tx) => {
+      await this.assertManualShipmentMovement(tx, object, fields);
       if (object === 'journal_line' && this.isStandardJournal()) {
         if (typeof fields.journal_entry === 'string') await this.lockJournalEntries(tx, [fields.journal_entry]);
         await this.assertMutableLine(tx, fields);
@@ -1014,6 +1033,7 @@ export class RecordService {
     // so nothing can change between the check and the write.
     const guarded = object === 'web_form' || !!opts.expectedUpdatedAt ||
       (this.isStandardJournal() && (object === 'journal_entry' || object === 'journal_line')) ||
+      (object === 'stock_movement' && this.isStandardObject(object)) ||
       (object === 'goods_receipt' && this.isStandardObject(object));
     const snapshot = guarded ? await this.db.get<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id = ?`, [id]) : undefined;
     const current = guarded ? (snapshot ? rowToRecord(snapshot) : undefined) : await this.getRaw(id);
@@ -1081,6 +1101,7 @@ export class RecordService {
         const latest = await this.dbSnapshotMatches(tx, snapshot);
         if (!latest) return false;
       }
+      await this.assertManualShipmentMovement(tx, object, fields, current.fields);
       if (object === 'journal_line' && this.isStandardJournal()) await this.assertMutableLine(tx, current.fields, fields);
       if (object === 'goods_receipt' && this.isStandardObject(object)) this.assertMutableReceipt();
       const comparison = snapshot

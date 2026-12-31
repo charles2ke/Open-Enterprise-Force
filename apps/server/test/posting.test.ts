@@ -397,6 +397,40 @@ describe('shipments', () => {
     await reconciles();
   });
 
+  it('rejects manual movements added or moved onto an automatically posted shipment', async () => {
+    const { item, order, hand } = await stocked(10);
+    const shipment = await s.records.create(mateo, 'shipment', { name: 'SHP-AUTO-GUARD', sales_order: order.id, status: 'Shipped' });
+    const fields = { inventory_item: item.id, type: 'Shipment', quantity: 2, movement_date: today() };
+    await expect(s.records.create(mateo, 'stock_movement', { name: 'Too late', ...fields, shipment: shipment.id }))
+      .rejects.toThrow('Stock movements cannot be added to an automatically posted shipment');
+    const other = await s.records.create(mateo, 'stock_movement', { name: 'Separate receipt', inventory_item: item.id, type: 'Receipt', quantity: 2, movement_date: today() });
+    await expect(s.records.update(mateo, 'stock_movement', other.id, { shipment: shipment.id }))
+      .rejects.toThrow('Stock movements cannot be added to an automatically posted shipment');
+    expect(await hand()).toBe(6);
+    expect((await find('stock_movement', 'shipment', shipment.id))).toHaveLength(1);
+    expect((await ledger(shipment.id)).net).toEqual({ cogs: 45, inventory: -45 });
+    await reconciles();
+  });
+
+  it('serializes manual movement creation with automatic shipment posting', async () => {
+    const { item, order, hand } = await stocked(10);
+    const shipment = await s.records.create(mateo, 'shipment', { name: 'SHP-AUTO-RACE', sales_order: order.id, status: 'Packed' });
+    const [shipped, manual] = await Promise.allSettled([
+      s.records.update(mateo, 'shipment', shipment.id, { status: 'Shipped' }),
+      s.records.create(mateo, 'stock_movement', {
+        name: 'Concurrent manual movement', inventory_item: item.id, type: 'Shipment', quantity: 2, movement_date: today(), shipment: shipment.id,
+      }),
+    ]);
+    expect(shipped.status).toBe('fulfilled');
+    if (manual.status === 'rejected') expect(manual.reason.message).toContain('Stock movements cannot be added to an automatically posted shipment');
+    await s.posting.drain();
+    expect(await hand()).toBe(manual.status === 'fulfilled' ? 8 : 4);
+    expect((await ledger(shipment.id)).net).toEqual(manual.status === 'fulfilled'
+      ? { cogs: 15, inventory: -15 }
+      : { cogs: 45, inventory: -45 });
+    await reconciles();
+  });
+
   it('updates shipment posting dates without rewriting posted or manual stock movements', async () => {
     const originalDate = '2024-01-10';
     const historicDate = '2024-01-15';

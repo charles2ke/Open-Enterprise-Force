@@ -5,7 +5,7 @@ import { currencyDate, currencyOf, loadCurrencies, rateOn } from '../platform/cu
 import type { MetadataService } from '../platform/metadata.ts';
 import type { NotificationService } from '../platform/notifications.ts';
 import { assertSetup, objectPermission, type Principal, systemPrincipal } from '../platform/principal.ts';
-import { RecordService } from '../platform/records.ts';
+import { lockShipmentPosting, RecordService } from '../platform/records.ts';
 import type { SharingService } from '../platform/sharing.ts';
 import type { UserService } from '../platform/users.ts';
 import { badRequest, forbidden, isoDate, newId, nowIso, truncate } from '../util.ts';
@@ -300,6 +300,7 @@ export class PostingService {
 
   private async postStock({ tx, records, id, object, doc, after, cancellationDate }: PostingRun): Promise<void> {
     if (!this.standard('shipment', 'sales_order', 'sales_order_line', 'inventory_item', 'stock_movement')) return;
+    await lockShipmentPosting(tx, id);
     const { excluded, state } = await this.state<StockState>(tx, id, 'stock');
     const shipped = !!doc && SHIPPED.includes(String(doc.fields.status));
     if (excluded) {
