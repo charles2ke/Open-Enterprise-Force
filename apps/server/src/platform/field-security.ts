@@ -1,4 +1,4 @@
-import { expressionIdentifiers, type FieldAccess, type FieldDef, fieldAccess, nameFieldNames, type ObjectDef, type RoleDef, type RolePermissions } from '@titoforce/shared';
+import { CURRENCY_DOCUMENTS, CURRENCY_FIELD, CURRENCY_LINES, expressionIdentifiers, type FieldAccess, type FieldDef, fieldAccess, nameFieldNames, numberFormat, type ObjectDef, type RoleDef, type RolePermissions } from '@titoforce/shared';
 import { badRequest } from '../util.ts';
 import { isComputedField, type MetadataService } from './metadata.ts';
 
@@ -43,6 +43,18 @@ export function fieldSecurityProblems(objects: Iterable<ObjectDef>, perms: RoleP
       const child = r && byName.get(r.childObject);
       // Roll-ups count the child records that point at the parent and match the filter, so all of these fields feed the value.
       if (r && child) for (const id of [r.relationshipField, r.field, ...(r.filter?.rules ?? []).map((x) => x.field)]) sources.push([child, id]);
+      const amount = r && child && r.fn !== 'count' ? field(child, r.field) : undefined;
+      if (r && child && amount && numberFormat(amount) === 'currency') {
+        for (const object of [r.childObject, def.apiName]) {
+          const amountObject = byName.get(object);
+          if (!amountObject || amountObject.isCustom) continue;
+          const document = Object.hasOwn(CURRENCY_DOCUMENTS, object) ? object : CURRENCY_LINES[object];
+          const currencyObject = document && byName.get(document);
+          if (!currencyObject || currencyObject.isCustom) continue;
+          const currency = field(currencyObject, CURRENCY_FIELD);
+          if (currency && !currency.isCustom) sources.push([currencyObject, CURRENCY_FIELD]);
+        }
+      }
       for (const [o, id] of sources) {
         const f = field(o, id);
         if (!f || !hidden(o, f)) continue;

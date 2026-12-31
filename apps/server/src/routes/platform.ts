@@ -212,13 +212,20 @@ export function platformRoutes(app: FastifyInstance, s: Services): void {
     const body = parse(schemas.role, req.body);
     // The administrator role always keeps setup access so the org cannot be locked out.
     if (id === 'admin') body.permissions.setup = true;
-    checkRole(s.metadata, { id, ...body });
-    body.permissions.fields = cleanFieldPermissions(s.metadata, body.permissions);
-    const current = await s.users.getRole(id);
-    const objects = s.metadata.list();
-    const problem = firstNewProblem(current ? fieldSecurityProblems(objects, current.permissions, 'this role') : [], fieldSecurityProblems(objects, body.permissions, 'this role'));
-    if (problem) throw badRequest(problem.message);
-    return s.users.upsertRole({ id, ...body });
+    const saved = await s.db.transaction(async (tx) => {
+      await s.currency.lockConfiguration(tx);
+      await s.metadata.reload(tx);
+      checkRole(s.metadata, { id, ...body });
+      body.permissions.fields = cleanFieldPermissions(s.metadata, body.permissions);
+      const current = (await s.users.listRoles(tx)).find((role) => role.id === id);
+      const objects = s.metadata.list();
+      const problem = firstNewProblem(current ? fieldSecurityProblems(objects, current.permissions, 'this role') : [], fieldSecurityProblems(objects, body.permissions, 'this role'));
+      if (problem) throw badRequest(problem.message);
+      const before = s.users.fieldRestrictions;
+      return { role: await s.users.upsertRole({ id, ...body }, tx), before };
+    });
+    await s.users.rolePermissionsChanged(saved.before);
+    return saved.role;
   });
 
   app.delete('/api/roles/:id', async (req) => {

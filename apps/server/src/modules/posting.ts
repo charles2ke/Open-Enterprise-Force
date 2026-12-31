@@ -5,7 +5,7 @@ import { currencyDate, currencyOf, loadCurrencies, rateOn } from '../platform/cu
 import type { MetadataService } from '../platform/metadata.ts';
 import type { NotificationService } from '../platform/notifications.ts';
 import { assertSetup, objectPermission, type Principal, systemPrincipal } from '../platform/principal.ts';
-import { lockShipmentPosting, RecordService } from '../platform/records.ts';
+import { lockDeploymentRecords, lockShipmentPosting, RecordService } from '../platform/records.ts';
 import type { SharingService } from '../platform/sharing.ts';
 import type { UserService } from '../platform/users.ts';
 import { badRequest, forbidden, isoDate, newId, nowIso, truncate } from '../util.ts';
@@ -60,6 +60,8 @@ interface LedgerState {
   version: number;
   /** The rate the document was posted with. It stays when rates are edited, as long as its currency and date do. */
   rate?: BookedRate;
+  /** The rates used to convert a payment into its invoice or bill currency when it was posted. */
+  settlementRate?: SettlementRate;
   cancellationDate?: string;
 }
 
@@ -67,6 +69,15 @@ interface BookedRate {
   currency: string;
   date: string;
   rate: number;
+}
+
+interface SettlementRate {
+  document: string;
+  documentCurrency: string;
+  paymentCurrency: string;
+  date: string;
+  paymentRate: number;
+  documentRate: number;
 }
 
 interface Move {
@@ -249,6 +260,7 @@ export class PostingService {
   }
 
   private async post(tx: Db, queued: QueueRow, after: AfterCommit): Promise<void> {
+    await lockDeploymentRecords(tx);
     const lock = tx.dialect === 'postgres' ? ' FOR UPDATE' : '';
     // Whoever holds the row posts the document; everyone else finds it gone.
     const row = await tx.get<QueueRow>(`SELECT record_id, object_api_name, token, attempts, cancellation_date FROM posting_queue WHERE record_id = ?${lock}`, [queued.record_id]);
@@ -450,10 +462,16 @@ export class PostingService {
       return;
     }
     const rate = issued ? await this.rateFor(tx, doc, state) : undefined;
-    const entry = rate ? await this.entryFor(tx, records, doc!, settings, rate) : null;
+    const settlementRate = rate && object === 'payment' ? await this.settlementRateFor(tx, doc!, state, rate) : undefined;
+    const entry = rate ? await this.entryFor(tx, records, doc!, settings, rate, settlementRate) : null;
     const current = state?.entry ?? null;
     const sameRate = state?.rate?.currency === rate?.currency && state?.rate?.date === rate?.date && state?.rate?.rate === rate?.rate;
-    if (sameEntry(entry, current) && sameRate) return;
+    if (sameEntry(entry, current) && sameRate) {
+      if (state && JSON.stringify(state.settlementRate) !== JSON.stringify(settlementRate)) {
+        await this.saveState(tx, id, 'gl', object, { ...state, settlementRate });
+      }
+      return;
+    }
 
     const name = doc?.name ?? state?.name ?? 'Document';
     const ownerId = doc?.ownerId ?? state?.ownerId ?? null;
@@ -490,7 +508,7 @@ export class PostingService {
       await write(`${name}${suffix(version)} (reversal)`, reversed, issued ? current.date : later(cancellationDate ?? state?.cancellationDate ?? today(), current.date), `Reversal of the posting for ${name}`);
     }
     if (entry) await write(`${name}${suffix(version + 1)}`, entry, entry.date, `Posted automatically for ${name}`);
-    await this.saveState(tx, id, 'gl', object, { name, ownerId, entry, version: entry ? version + 1 : version, rate } satisfies LedgerState);
+    await this.saveState(tx, id, 'gl', object, { name, ownerId, entry, version: entry ? version + 1 : version, rate, settlementRate } satisfies LedgerState);
     const settles = object === 'invoice' || object === 'vendor_bill';
     if (settles && this.metadata.currencies.enabled && (!sameRate || !current !== !entry)) await this.enqueuePayments(tx, object, id);
   }
@@ -503,11 +521,51 @@ export class PostingService {
     return { currency, date, rate: rateOn(currencies, currency, date) };
   }
 
+  private async settlementRateFor(tx: Db, payment: CrmRecord, state: LedgerState | null, rate: BookedRate): Promise<SettlementRate | undefined> {
+    const object = payment.fields.direction === 'Incoming' ? 'invoice' : 'vendor_bill';
+    const documentId = str(payment.fields[object]);
+    const document = documentId ? await tx.get<{ id: string; data: unknown; created_at: string }>(
+      'SELECT id, data, created_at FROM records WHERE id = ? AND object_api_name = ?',
+      [documentId, object],
+    ) : undefined;
+    if (!document) return undefined;
+    const fields = parseJson<RecordData>(document.data, {});
+    const record = { fields, createdAt: document.created_at };
+    const currencies = await loadCurrencies(tx);
+    const documentCurrency = currencyOf(currencies, record);
+    const paymentCurrency = currencyOf(currencies, payment);
+    const date = currencyDate('payment', payment);
+    const saved = state?.settlementRate;
+    if (
+      saved?.document === documentId &&
+      saved.documentCurrency === documentCurrency &&
+      saved.paymentCurrency === paymentCurrency &&
+      saved.date === date
+    ) return saved;
+    if (state?.entry && !saved && documentCurrency !== paymentCurrency) {
+      // Old entries did not retain the target-currency rate, which may have since been edited.
+      throw badRequest('Cannot re-post this legacy foreign-currency payment: its original settlement rate was not recorded');
+    }
+    return {
+      document: document.id,
+      documentCurrency,
+      paymentCurrency,
+      date,
+      paymentRate: rate.rate,
+      documentRate: rateOn(currencies, documentCurrency, date),
+    };
+  }
+
   /**
    * What a payment settles of its invoice or bill, in corporate cents at the rate the document was posted with, so a
    * document paid in full leaves nothing open. Null when the document is not in the ledger: there is no difference.
    */
-  private async settled(tx: Db, records: RecordService, payment: CrmRecord, rate: number): Promise<number | null> {
+  private async settled(
+    tx: Db,
+    records: RecordService,
+    payment: CrmRecord,
+    settlementRate: SettlementRate | undefined,
+  ): Promise<number | null> {
     const object = payment.fields.direction === 'Incoming' ? 'invoice' : 'vendor_bill';
     const id = str(payment.fields[object]);
     const document = id ? await records.getRaw(id) : undefined;
@@ -524,8 +582,20 @@ export class PostingService {
     for (const p of payments) {
       const paidIn = currencyOf(currencies, p);
       const date = currencyDate('payment', p);
-      const paid = p.id === payment.id ? rate : rateOn(currencies, paidIn, date);
-      const amount = cents(p.fields.amount) * (paidIn === currency ? 1 : paid / rateOn(currencies, currency, date));
+      const paymentState = p.id === payment.id ? null : (await this.state<LedgerState>(tx, p.id, 'gl')).state;
+      const saved = p.id === payment.id ? settlementRate : paymentState?.settlementRate;
+      const matches = saved?.document === document.id &&
+        saved.documentCurrency === currency &&
+        saved.paymentCurrency === paidIn &&
+        saved.date === date;
+      if (p.id !== payment.id && paymentState?.entry && !saved && paidIn !== currency) {
+        throw badRequest('Cannot re-post a payment because a preceding legacy foreign-currency settlement rate was not recorded');
+      }
+      const paymentRate = matches ? saved.paymentRate : paymentState?.rate?.currency === paidIn && paymentState.rate.date === date
+        ? paymentState.rate.rate
+        : rateOn(currencies, paidIn, date);
+      const documentRate = matches ? saved.documentRate : rateOn(currencies, currency, date);
+      const amount = cents(p.fields.amount) * (paidIn === currency ? 1 : paymentRate / documentRate);
       if (p.id === payment.id) return Math.round((before + amount) * booked) - Math.round(before * booked);
       before += amount;
     }
@@ -533,7 +603,14 @@ export class PostingService {
   }
 
   /** What an issued document posts, or null when it amounts to nothing. */
-  private async entryFor(tx: Db, records: RecordService, doc: CrmRecord, settings: StoredSettings, { rate }: BookedRate): Promise<Entry | null> {
+  private async entryFor(
+    tx: Db,
+    records: RecordService,
+    doc: CrmRecord,
+    settings: StoredSettings,
+    { rate }: BookedRate,
+    settlementRate?: SettlementRate,
+  ): Promise<Entry | null> {
     // The ledger is kept in the corporate currency.
     const booked = (v: unknown) => Math.round(cents(v) * rate);
     const f = doc.fields;
@@ -574,7 +651,7 @@ export class PostingService {
         source = incoming ? 'Sales' : 'Purchasing';
         date = str(f.payment_date) ?? date;
         const amount = booked(f.amount);
-        const settled = (await this.settled(tx, records, doc, rate)) ?? amount;
+        const settled = (await this.settled(tx, records, doc, settlementRate)) ?? amount;
         lines.push(...(await line('cash', incoming ? amount : -amount, `${doc.name}: ${incoming ? 'received' : 'paid'}`)));
         lines.push(...(await line(incoming ? 'receivable' : 'payable', incoming ? -settled : settled, `${doc.name}: ${incoming ? 'receivable' : 'payable'} settled`)));
         lines.push(...(await line('fx', incoming ? settled - amount : amount - settled, `${doc.name}: exchange rate difference`)));
@@ -664,6 +741,7 @@ export class PostingService {
 
   /** `configure` inside a transaction, without posting anything yet (also used when an organization is created). */
   async apply(tx: Db, input: PostingSettingsInput): Promise<void> {
+    await lockDeploymentRecords(tx);
     const records = new RecordService(tx, this.metadata, this.users, this.sharing, new EventBus());
     records.onWrite = (inner, object, id, before, after) => this.enqueueWrite(inner, object, id, before, after);
     const settings = await this.settings(tx);

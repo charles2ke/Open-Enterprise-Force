@@ -6,7 +6,7 @@ import { parseJson } from '../src/db/database.ts';
 import { currencyDocument } from '../src/platform/currency.ts';
 import type { Services } from '../src/services.ts';
 import { Platform } from '../src/tenancy/platform.ts';
-import { createTestPlatform } from './helpers.ts';
+import { createTestPlatform, principal } from './helpers.ts';
 
 let platform: Platform;
 let app: FastifyInstance;
@@ -510,6 +510,86 @@ describe('deploying from a sandbox', () => {
       await ok(call('admin', 'PATCH', `/api/records/account/${account.id}`, { fields: { legacy_code: 'A1' } }));
       expect((await run([], [{ type: 'field', id: 'account.legacy_code' }])).json().error.message).toContain('1 Account record has a value in Legacy Code');
       await ok(call('admin', 'PATCH', `/api/records/account/${account.id}`, { fields: { legacy_code: null } }));
+    });
+
+    it.skipIf(!process.env.TITO_TEST_DATABASE_URL)('waits for ordinary record writes before checking deletions and undo', async () => {
+      const by = await principal(production, 'admin');
+      const heldCreate = async (object: string, fields: Record<string, unknown>, remove: () => Promise<LightMyRequestResponse>) => {
+        let release!: () => void;
+        let entered!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const inserted = new Promise<void>((resolve) => { entered = resolve; });
+        const writing = production.records.create(by, object, fields, { afterInsert: async () => { entered(); await gate; } });
+        await inserted;
+        const deleting = remove();
+        try {
+          await vi.waitFor(async () => {
+            const waiting = await production.db.get<{ c: string }>(
+              "SELECT COUNT(*) AS c FROM pg_stat_activity WHERE wait_event = 'advisory' AND query LIKE 'SELECT pg_advisory_xact_lock(%'",
+            );
+            expect(Number(waiting?.c)).toBeGreaterThan(0);
+          });
+        } finally {
+          release();
+        }
+        const record = await writing;
+        const response = await deleting;
+        expect(response.statusCode, response.body).toBe(400);
+        expect(response.json().error.message).toMatch(/record.*(value|delete)/);
+        await production.records.delete(by, object, record.id);
+      };
+
+      await heldCreate('account', { name: 'Has code', legacy_code: 'A' }, () => run([], [{ type: 'field', id: 'account.legacy_code' }]));
+      expect(production.metadata.field('account', 'legacy_code')).toBeDefined();
+
+      await ok(call('sandbox', 'POST', '/api/objects', { label: 'Concurrent Undo', pluralLabel: 'Concurrent Undos' }));
+      const { deployment } = await ok(run([{ type: 'object', id: 'concurrent_undo' }], []));
+      await heldCreate('concurrent_undo', { name: 'New record' }, () => undo(deployment.id));
+      expect(production.metadata.get('concurrent_undo')).toBeDefined();
+    });
+
+    it.skipIf(!process.env.TITO_TEST_DATABASE_URL)('rejects writes prepared with metadata deleted before their transaction', async () => {
+      const by = await principal(production, 'admin');
+      const internals = production.records as unknown as { validateReferences: (...args: unknown[]) => Promise<void> };
+      const validate = internals.validateReferences.bind(production.records);
+      const delayedWrite = async (write: () => Promise<unknown>, remove: () => Promise<LightMyRequestResponse>) => {
+        let release!: () => void;
+        let entered!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const ready = new Promise<void>((resolve) => { entered = resolve; });
+        const spy = vi.spyOn(internals, 'validateReferences').mockImplementation(async (...args) => {
+          entered();
+          await gate;
+          await validate(...args);
+        });
+        const writing = write();
+        try {
+          await ready;
+          await ok(remove());
+        } finally {
+          release();
+          spy.mockRestore();
+        }
+        await expect(writing).rejects.toThrow(/Configuration .* changed/);
+      };
+
+      await ok(call('admin', 'POST', '/api/objects', { label: 'Stale Object', pluralLabel: 'Stale Objects' }));
+      await delayedWrite(
+        () => production.records.create(by, 'stale_object', { name: 'Too late' }),
+        () => run([], [{ type: 'object', id: 'stale_object' }]),
+      );
+      expect(await production.db.get('SELECT id FROM records WHERE object_api_name = ?', ['stale_object'])).toBeUndefined();
+
+      await ok(call('sandbox', 'POST', '/api/objects', { label: 'Stale Field Object', pluralLabel: 'Stale Field Objects' }));
+      await ok(run([{ type: 'object', id: 'stale_field_object' }], []));
+      await ok(call('sandbox', 'POST', '/api/objects/stale_field_object/fields', { label: 'Stale Code', type: 'text' }));
+      const { deployment } = await ok(run([{ type: 'object', id: 'stale_field_object' }], []));
+      const record = await production.records.create(by, 'stale_field_object', { name: 'Existing' });
+      await delayedWrite(
+        () => production.records.update(by, 'stale_field_object', record.id, { stale_code: 'Too late' }),
+        () => undo(deployment.id),
+      );
+      expect((await production.records.getRaw(record.id))!.fields.stale_code).toBeUndefined();
     });
 
     it('refuses deletions that break other components, and undoing what changed since', async () => {

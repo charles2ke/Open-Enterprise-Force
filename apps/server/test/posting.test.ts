@@ -56,6 +56,18 @@ async function reconciles(): Promise<void> {
   expect((await s.posting.status(admin)).pending).toBe(0);
 }
 
+async function enableEuro(): Promise<void> {
+  if (!s.currency.settings().active.includes('EUR')) await s.currency.configure({ add: [{ currency: 'EUR', rate: 1 }] });
+}
+
+async function forgetSettlementRate(paymentId: string): Promise<void> {
+  const row = await s.db.get<{ state: unknown }>("SELECT state FROM posting_documents WHERE record_id = ? AND kind = 'gl'", [paymentId]);
+  const state = (typeof row?.state === 'string' ? JSON.parse(row.state) : row?.state) as Record<string, unknown> | undefined;
+  if (!state) throw new Error(`Missing posting state for ${paymentId}`);
+  delete state.settlementRate;
+  await s.db.run("UPDATE posting_documents SET state = ? WHERE record_id = ? AND kind = 'gl'", [JSON.stringify(state), paymentId]);
+}
+
 async function invoice(fields: RecordData, amount: number): Promise<CrmRecord> {
   const inv = await s.records.create(benjamin, 'invoice', { account: account.id, status: 'Draft', invoice_date: '2025-03-01', ...fields });
   await s.records.create(benjamin, 'invoice_line', { name: 'Work', invoice: inv.id, quantity: 1, unit_price: amount });
@@ -511,9 +523,83 @@ describe('shipments', () => {
 });
 
 describe('currency correction posting', () => {
-  it('reposts payments when invoice currency changes at the same booked rate', async () => {
-    await s.currency.configure({ add: [{ currency: 'EUR', rate: 1 }] });
+  it('preserves fractional rounding across preceding booked payments', async () => {
+    await enableEuro();
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-01', rate: 1 });
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-15', rate: 2 });
+    const inv = await invoice({ name: 'INV-P-ROUNDING', invoice_date: '2025-03-01', currency_code: 'EUR' }, 0.01);
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    const first = await s.records.create(benjamin, 'payment', {
+      name: 'PAY-P-ROUNDING-FIRST', direction: 'Incoming', invoice: inv.id, amount: 0.01,
+      currency_code: 'USD', payment_date: '2025-03-15',
+    });
+    const second = await s.records.create(benjamin, 'payment', {
+      name: 'PAY-P-ROUNDING-SECOND', direction: 'Incoming', invoice: inv.id, amount: 0.01,
+      currency_code: 'USD', payment_date: '2025-03-16',
+    });
+
+    const fx = (await s.posting.status(admin)).accounts.fx!;
+    expect((await ledger(first.id)).net).toEqual({ cash: 0.01, receivable: -0.01 });
+    expect((await ledger(second.id)).net).toEqual({ cash: 0.01, [fx]: -0.01 });
+    expect((await ledger(inv.id)).net).toEqual({ receivable: 0.01, revenue: -0.01 });
+  });
+
+  it('keeps booked settlement conversions when a historical rate changes before another payment is reposted', async () => {
+    await enableEuro();
     await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-01', rate: 1.2 });
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-15', rate: 1.2 });
+    const inv = await invoice({ name: 'INV-P-SETTLEMENT-RATE', invoice_date: '2025-03-01', currency_code: 'EUR' }, 100);
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    const first = await s.records.create(benjamin, 'payment', {
+      name: 'PAY-P-SETTLEMENT-FIRST', direction: 'Incoming', invoice: inv.id, amount: 50,
+      currency_code: 'USD', payment_date: '2025-03-15',
+    });
+    const second = await s.records.create(benjamin, 'payment', {
+      name: 'PAY-P-SETTLEMENT-SECOND', direction: 'Incoming', invoice: inv.id, amount: 50,
+      currency_code: 'USD', payment_date: '2025-03-16',
+    });
+    expect((await ledger(first.id)).net).toEqual({ cash: 50, receivable: -50 });
+
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-15', rate: 2 });
+    await s.records.update(benjamin, 'payment', second.id, { amount: 60 });
+
+    expect((await ledger(first.id)).net).toEqual({ cash: 50, receivable: -50 });
+    expect((await ledger(second.id)).net).toEqual({ cash: 60, receivable: -60 });
+    expect((await s.posting.status(admin)).pending).toBe(0);
+  });
+
+  it('reports legacy foreign-currency payments when their settlement input cannot be recovered', async () => {
+    await enableEuro();
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-01', rate: 1.2 });
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-15', rate: 1.2 });
+    const inv = await invoice({ name: 'INV-P-LEGACY-SETTLEMENT', invoice_date: '2025-03-01', currency_code: 'EUR' }, 100);
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    const first = await s.records.create(benjamin, 'payment', {
+      name: 'PAY-P-LEGACY-SETTLEMENT', direction: 'Incoming', invoice: inv.id, amount: 50,
+      currency_code: 'USD', payment_date: '2025-03-15',
+    });
+    const booked = await ledger(first.id);
+    await forgetSettlementRate(first.id);
+
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-15', rate: 2 });
+    const second = await s.records.create(benjamin, 'payment', {
+      name: 'PAY-P-AFTER-LEGACY', direction: 'Incoming', invoice: inv.id, amount: 50,
+      currency_code: 'USD', payment_date: '2025-03-16',
+    });
+
+    expect((await ledger(first.id)).net).toEqual(booked.net);
+    expect((await ledger(second.id)).entries).toEqual([]);
+    expect((await s.posting.status(admin)).failed).toContainEqual(expect.objectContaining({
+      recordId: second.id,
+      error: expect.stringContaining('preceding legacy foreign-currency settlement rate was not recorded'),
+    }));
+    await s.db.run('DELETE FROM posting_queue WHERE record_id IN (?, ?)', [first.id, second.id]);
+  });
+
+  it('reposts payments when invoice currency changes at the same booked rate', async () => {
+    await enableEuro();
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-01', rate: 1.2 });
+    await s.currency.setRate({ currency: 'EUR', startDate: '2025-03-15', rate: 1.2 });
     const inv = await invoice({ name: 'INV-P-CURRENCY', invoice_date: '2025-02-01', currency_code: 'USD' }, 100);
     await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
     const payment = await s.records.create(benjamin, 'payment', {

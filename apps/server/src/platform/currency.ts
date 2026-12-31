@@ -14,9 +14,10 @@ import {
   numberFormat,
   PALETTE,
 } from '@titoforce/shared';
+import { SEEDED_CURRENCY_AUTOMATIONS } from '../automation/seeded-currency-automations.ts';
 import { type Db, jsonText, parseJson } from '../db/database.ts';
 import { badRequest, conflict } from '../util.ts';
-import { SEEDED_CURRENCY_AUTOMATIONS } from '../automation/seeded-currency-automations.ts';
+import { fieldSecurityProblems, firstNewProblem } from './field-security.ts';
 import { MetadataService } from './metadata.ts';
 import type { UserService } from './users.ts';
 
@@ -152,8 +153,7 @@ export class CurrencyService {
   /** Changes the corporate currency (while it is the only one) and adds currencies. */
   async configure(input: CurrencyInput): Promise<CurrencyStatus> {
     await this.db.transaction(async (tx) => {
-      // Serializes changes; everything below reads through the transaction.
-      await tx.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = settings.value', [SETTING, JSON.stringify(DEFAULT_CURRENCY)]);
+      await this.lockConfiguration(tx);
       const metadata = new MetadataService(tx);
       await metadata.load();
       const { rates: _, ...settings } = metadata.currencies;
@@ -172,6 +172,7 @@ export class CurrencyService {
         await this.saveRate(tx, { currency, startDate: BASE_RATE_DATE, rate });
       }
       const enabling = !settings.enabled && add.length > 0;
+      if (enabling) await this.assertEnableAllowed(tx, metadata, settings.active);
       if (add.length) settings.enabled = true;
       await tx.run('UPDATE settings SET value = ? WHERE key = ?', [JSON.stringify(settings), SETTING]);
       if (!add.length) return;
@@ -190,6 +191,35 @@ export class CurrencyService {
     await this.users.refreshFieldRestrictions();
     this.onAutomationsChanged?.();
     return this.status();
+  }
+
+  /** Serializes role-permission checks with currency configuration changes. */
+  async lockConfiguration(tx: Db): Promise<void> {
+    await tx.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = settings.value', [SETTING, JSON.stringify(DEFAULT_CURRENCY)]);
+  }
+
+  private async assertEnableAllowed(tx: Db, metadata: MetadataService, active: string[]): Promise<void> {
+    const before = metadata.list();
+    const after = before.map((def) => {
+      if (!Object.hasOwn(CURRENCY_DOCUMENTS, def.apiName) || def.isCustom) return def;
+      const existing = def.fields.find((f) => f.apiName === CURRENCY_FIELD);
+      if (existing?.isCustom) throw conflict(`${def.label} already has a custom field "${CURRENCY_FIELD}". Delete it first.`);
+      const field = { ...currencyField(active), sortOrder: existing?.sortOrder ?? def.fields.length };
+      return {
+        ...def,
+        fields: existing
+          ? def.fields.map((f) => (f === existing ? { ...f, options: field.options } : f))
+          : [...def.fields, field],
+      };
+    });
+    for (const role of await this.users.listRoles(tx)) {
+      const ref = `the ${role.name} role`;
+      const problem = firstNewProblem(
+        fieldSecurityProblems(before, role.permissions, ref),
+        fieldSecurityProblems(after, role.permissions, ref),
+      );
+      if (problem) throw badRequest(problem.message);
+    }
   }
 
   async setRate(rate: CurrencyRate): Promise<CurrencyStatus> {

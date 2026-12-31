@@ -2,9 +2,9 @@ import {
   API_NAME_RE,
   CURRENCY_DOCUMENTS,
   CURRENCY_FIELD,
+  DEFAULT_CURRENCY,
   ExpressionError,
   expressionIdentifiers,
-  DEFAULT_CURRENCY,
   FIELD_TYPES,
   type FieldDef,
   type FormulaResultType,
@@ -61,15 +61,15 @@ export class MetadataService {
   }
 
   /** Loads the definitions without announcing a change. */
-  async reload(): Promise<void> {
+  async reload(db: Db = this.db): Promise<void> {
     const run = ++this.started;
-    const objects = await this.db.all<{ api_name: string; definition: string; is_custom: number; created_at: string; updated_at: string }>(
+    const objects = await db.all<{ api_name: string; definition: string; is_custom: number; created_at: string; updated_at: string }>(
       'SELECT * FROM objects',
     );
-    const fields = await this.db.all<{ object_api_name: string; definition: string; sort_order: number }>(
+    const fields = await db.all<{ object_api_name: string; definition: string; sort_order: number }>(
       'SELECT * FROM fields ORDER BY object_api_name, sort_order',
     );
-    const currencies = await loadCurrencies(this.db);
+    const currencies = await loadCurrencies(db);
     // A load that started later has already stored a newer state.
     if (run < this.loaded) return;
     this.loaded = run;

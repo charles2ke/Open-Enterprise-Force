@@ -10,6 +10,7 @@ import { cleanFieldPermissions, fieldSecurityProblems, firstNewProblem } from '.
 import type { LayoutRow } from '../platform/layouts.ts';
 import { systemPrincipal } from '../platform/principal.ts';
 import { isComputedField, RECALC_FIELD_KEYS, RECALC_OBJECT_KEYS } from '../platform/metadata.ts';
+import { lockDeploymentRecords } from '../platform/records.ts';
 import { checkRole, type FieldRestrictions } from '../platform/users.ts';
 import { buildServices, type Services } from '../services.ts';
 import { AppError, badRequest, conflict, notFound, nowIso } from '../util.ts';
@@ -624,6 +625,7 @@ export async function applyDeployment(production: Services, plan: DeploymentPlan
     const before = new Map(production.metadata.list().map((o) => [o.apiName, o]));
     const restrictions = production.users.fieldRestrictions;
     const outcome = await db.transaction(async (tx) => {
+      await lockDeploymentRecords(tx, true);
       const target = await snapshot(tx);
       const views = await tx.all<Row>('SELECT * FROM list_views ORDER BY id');
       const changes = plan.items.map((item) => ({ item, diff: diff(item, target.get(keyOf(item.type, item.id))) })).filter((c) => c.diff.status !== 'unchanged');
@@ -753,6 +755,7 @@ export async function undoDeployment(production: Services, state: UndoState, use
     const before = new Map(production.metadata.list().map((o) => [o.apiName, o]));
     const restrictions = production.users.fieldRestrictions;
     const components = await db.transaction(async (tx) => {
+      await lockDeploymentRecords(tx, true);
       const current = await snapshot(tx);
       for (const c of state) {
         const item = current.get(keyOf(c.type, c.id));

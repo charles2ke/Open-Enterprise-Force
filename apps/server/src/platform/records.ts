@@ -23,7 +23,7 @@ import {
   truthy,
 } from '@titoforce/shared';
 import { type Db, jsonText, parseJson, type SqlParam } from '../db/database.ts';
-import { AppError, badRequest, chunk, clamp, forbidden, newId, notFound, nowIso, placeholders, truncate } from '../util.ts';
+import { AppError, badRequest, chunk, clamp, conflict, forbidden, newId, notFound, nowIso, placeholders, truncate } from '../util.ts';
 import { indexContactPoints, touchesContactPoints } from './contact-points.ts';
 import type { EventBus, RecordChangeEvent } from './events.ts';
 import { relatedListOptions } from './layouts.ts';
@@ -36,6 +36,23 @@ import type { UserService } from './users.ts';
 
 export async function lockShipmentPosting(tx: Db, shipmentId: string): Promise<void> {
   if (tx.dialect === 'postgres') await tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [`shipment-posting:${shipmentId}`]);
+}
+
+/** Deployment holds the exclusive lock until its data-loss checks and metadata changes commit. */
+export async function lockDeploymentRecords(tx: Db, exclusive = false): Promise<void> {
+  if (tx.dialect === 'postgres') {
+    await tx.get(`SELECT pg_advisory_xact_lock${exclusive ? '' : '_shared'}(hashtextextended(current_schema() || ':' || ?, 0))`, ['deployment-record-writes']);
+  }
+}
+
+async function assertCurrentDefinition(tx: Db, def: ObjectDef): Promise<void> {
+  if (tx.dialect !== 'postgres') return;
+  const object = await tx.get<{ created_at: string }>('SELECT created_at FROM objects WHERE api_name = ?', [def.apiName]);
+  const fields = await tx.all<{ api_name: string }>('SELECT api_name FROM fields WHERE object_api_name = ?', [def.apiName]);
+  const names = new Set(fields.map((f) => f.api_name));
+  if (!object || object.created_at !== def.createdAt || def.fields.some((f) => !names.has(f.apiName))) {
+    throw conflict(`Configuration for ${def.label} changed; refresh and try again`);
+  }
 }
 
 interface RecordRow {
@@ -978,6 +995,8 @@ export class RecordService {
     if (!opts.allowDuplicates) await this.checkDuplicates(principal, def, fields, null);
 
     await this.db.transaction(async (tx) => {
+      await lockDeploymentRecords(tx);
+      await assertCurrentDefinition(tx, def);
       await this.assertManualShipmentMovement(tx, object, fields);
       if (object === 'journal_line' && this.isStandardJournal()) {
         if (typeof fields.journal_entry === 'string') await this.lockJournalEntries(tx, [fields.journal_entry]);
@@ -1091,6 +1110,8 @@ export class RecordService {
     }
 
     const written = await this.db.transaction(async (tx) => {
+      await lockDeploymentRecords(tx);
+      await assertCurrentDefinition(tx, def);
       if (object === 'journal_entry' && this.isStandardJournal()) await this.lockJournalEntries(tx, [id]);
       if (object === 'journal_line' && this.isStandardJournal()) {
         const parents = [current.fields.journal_entry, fields.journal_entry].filter((v): v is string => typeof v === 'string');
@@ -1178,6 +1199,8 @@ export class RecordService {
     let deleted: CrmRecord[] = [];
     for (;;) {
       const result = await this.db.transaction(async (tx) => {
+        await lockDeploymentRecords(tx);
+        await assertCurrentDefinition(tx, def);
         const plan = async () => {
           const deleted: CrmRecord[] = [];
           const seen = new Set([id]);
@@ -1237,6 +1260,7 @@ export class RecordService {
         const deletedIds = new Set(current.ids);
         current.clear.sort((a, b) => a.rec.id.localeCompare(b.rec.id) || a.field.apiName.localeCompare(b.field.apiName));
         for (const { rec, refObj, field } of current.clear) {
+          await assertCurrentDefinition(tx, refObj);
           const row = await tx.get<RecordRow>(`SELECT ${COLUMNS} FROM records WHERE id = ?${tx.dialect === 'postgres' ? ' FOR UPDATE' : ''}`, [rec.id]);
           const fresh = row ? rowToRecord(row) : undefined;
           if (!fresh || typeof fresh.fields[field.apiName] !== 'string' || !deletedIds.has(fresh.fields[field.apiName] as string)) continue;
@@ -1299,6 +1323,7 @@ export class RecordService {
     const def = this.metadata.get(parentObject);
     const parent = await this.getRaw(parentId, tx);
     if (!def || !parent || parent.object !== parentObject) return;
+    await assertCurrentDefinition(tx, def);
     const values: RecordData = { ...parent.fields };
     const currency = this.metadata.currencies.enabled ? await this.currencyFor(tx, parent) : '';
     for (const f of def.fields) {
@@ -1351,6 +1376,8 @@ export class RecordService {
     let count = 0;
     for (const part of chunk(rows, 200)) {
       await this.db.transaction(async (tx) => {
+        await lockDeploymentRecords(tx);
+        await assertCurrentDefinition(tx, def);
         if (object === 'journal_entry') await this.lockJournalEntries(tx, part.map((r) => r.id));
         for (const row of part) {
           let rec = await this.getRaw(row.id, tx);

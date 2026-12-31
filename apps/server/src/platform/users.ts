@@ -135,8 +135,9 @@ export class UserService {
     this.tenantId = tenantId;
   }
 
-  async listRoles(): Promise<RoleDef[]> {
-    const rows = await this.db.all<{ id: string; name: string; description: string; permissions: string }>('SELECT * FROM roles ORDER BY name');
+  async listRoles(db: Db = this.db): Promise<RoleDef[]> {
+    const lock = db !== this.db && db.dialect === 'postgres' ? ' FOR UPDATE' : '';
+    const rows = await db.all<{ id: string; name: string; description: string; permissions: string }>(`SELECT * FROM roles ORDER BY name${lock}`);
     return rows.map((r) => ({ id: r.id, name: r.name, description: r.description, permissions: rolePermissions(r.permissions) }));
   }
 
@@ -204,15 +205,19 @@ export class UserService {
     return (await this.listRoles()).find((r) => r.id === id);
   }
 
-  async upsertRole(role: RoleDef): Promise<RoleDef> {
+  async upsertRole(role: RoleDef, db: Db = this.db): Promise<RoleDef> {
     const before = this.hiddenFields;
-    await this.db.run(
+    await db.run(
       `INSERT INTO roles (id, name, description, permissions) VALUES (?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET name = excluded.name, description = excluded.description, permissions = excluded.permissions`,
       [role.id, role.name, role.description, JSON.stringify(role.permissions)],
     );
-    await this.fieldRestrictionsChanged(before);
+    if (db === this.db) await this.fieldRestrictionsChanged(before);
     return role;
+  }
+
+  async rolePermissionsChanged(before: FieldRestrictions): Promise<void> {
+    await this.fieldRestrictionsChanged(before);
   }
 
   async deleteRole(id: string): Promise<void> {
