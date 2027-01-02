@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   CURRENCY_DOCUMENTS,
   CURRENCY_FIELD,
@@ -27,37 +28,36 @@ import { AppError, badRequest, chunk, clamp, conflict, forbidden, newId, notFoun
 import { indexContactPoints, touchesContactPoints } from './contact-points.ts';
 import type { EventBus, RecordChangeEvent } from './events.ts';
 import { relatedListOptions } from './layouts.ts';
+import { lockDeploymentRecords } from './record-locks.ts';
 import { currencyDate, currencyDocument, currencyOf, inCurrencySql, rateOn } from './currency.ts';
 import { isComputedField, type MetadataService } from './metadata.ts';
 import { assertCanCreate, assertCanReadObject, canChangeOwner, canSeeField, fieldAccessOf, objectPermission, type Principal } from './principal.ts';
 import { type BuildContext, fieldExpr, filterSql, searchTermsSql, sortSql } from './query-builder.ts';
 import { type OwnerRoleCache, type Predicate, type SharingService, sharedRecordsSql } from './sharing.ts';
 import type { UserService } from './users.ts';
+export { lockDeploymentRecords } from './record-locks.ts';
 
 export async function lockShipmentPosting(tx: Db, shipmentId: string): Promise<void> {
   if (tx.dialect === 'postgres') await tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [`shipment-posting:${shipmentId}`]);
 }
 
-/** Deployment holds the exclusive lock until its data-loss checks and metadata changes commit. */
-export async function lockDeploymentRecords(tx: Db, exclusive = false): Promise<void> {
-  if (tx.dialect === 'postgres') {
-    await tx.get(`SELECT pg_advisory_xact_lock${exclusive ? '' : '_shared'}(hashtextextended(current_schema() || ':' || ?, 0))`, ['deployment-record-writes']);
-  }
-}
-
 async function assertCurrentDefinition(tx: Db, def: ObjectDef): Promise<void> {
-  if (tx.dialect !== 'postgres') return;
-  const object = await tx.get<{ created_at: string; updated_at: string }>('SELECT created_at, updated_at FROM objects WHERE api_name = ?', [def.apiName]);
-  const fields = await tx.all<{ api_name: string }>('SELECT api_name FROM fields WHERE object_api_name = ?', [def.apiName]);
-  const names = new Set(fields.map((f) => f.api_name));
-  if (
-    !object ||
-    object.created_at !== def.createdAt ||
-    object.updated_at !== def.updatedAt ||
-    def.fields.some((f) => !names.has(f.apiName))
-  ) {
-    throw conflict(`Configuration for ${def.label} changed; refresh and try again`);
-  }
+  const changed = () => conflict(`Configuration for ${def.label} changed; refresh and try again`);
+  const object = await tx.get<{ definition: unknown; is_custom: number; created_at: string; updated_at: string }>(
+    'SELECT definition, is_custom, created_at, updated_at FROM objects WHERE api_name = ?', [def.apiName],
+  );
+  if (!object || object.created_at !== def.createdAt || object.updated_at !== def.updatedAt) throw changed();
+  const fields = await tx.all<{ definition: unknown }>('SELECT definition FROM fields WHERE object_api_name = ?', [def.apiName]);
+  const byApiName = (values: FieldDef[]) => [...values].sort((a, b) => a.apiName.localeCompare(b.apiName));
+  const persisted = {
+    ...parseJson<Record<string, unknown>>(object.definition, {}),
+    apiName: def.apiName,
+    isCustom: !!Number(object.is_custom),
+    createdAt: object.created_at,
+    updatedAt: object.updated_at,
+    fields: byApiName(fields.map((f) => parseJson<FieldDef>(f.definition, {} as FieldDef))),
+  };
+  if (!isDeepStrictEqual(persisted, { ...def, fields: byApiName(def.fields) })) throw changed();
 }
 
 interface RecordRow {

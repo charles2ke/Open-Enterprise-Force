@@ -1,5 +1,5 @@
 import type { RealtimeServerMessage } from '@titoforce/shared';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { RealtimeConnection } from '../src/platform/realtime.ts';
 import type { Services } from '../src/services.ts';
 import { createTestServices, demoUser, principal } from './helpers.ts';
@@ -73,5 +73,37 @@ describe('currency rate realtime updates', () => {
     } finally {
       services.realtime.disconnect(conn);
     }
+  });
+
+  it.skipIf(!process.env.TITO_TEST_DATABASE_URL)('waits for deployment before changing currency metadata', async () => {
+    services = await createTestServices();
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const acquired = new Promise<void>((resolve) => { entered = resolve; });
+    const deployment = services.db.transaction(async (tx) => {
+      await tx.get(
+        "SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || ?, 0))",
+        ['deployment-record-writes'],
+      );
+      entered();
+      await gate;
+    });
+    await acquired;
+
+    const configuring = services.currency.configure({ add: [{ currency: 'EUR', rate: 1.2 }] });
+    try {
+      await vi.waitFor(async () => {
+        const waiting = await services!.db.get<{ c: string }>(
+          "SELECT COUNT(*) AS c FROM pg_stat_activity WHERE wait_event = 'advisory' AND query LIKE 'SELECT pg_advisory_xact_lock(%'",
+        );
+        expect(Number(waiting?.c)).toBeGreaterThan(0);
+      });
+    } finally {
+      release();
+    }
+
+    await Promise.all([deployment, configuring]);
+    expect(services.currency.settings().active).toContain('EUR');
   });
 });

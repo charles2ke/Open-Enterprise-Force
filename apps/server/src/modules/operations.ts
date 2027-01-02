@@ -1,3 +1,4 @@
+import type { FilterRule } from '@titoforce/shared';
 import type { AutomationService } from '../automation/engine.ts';
 import type { EventBus, RecordChangeEvent } from '../platform/events.ts';
 import type { MetadataService } from '../platform/metadata.ts';
@@ -63,14 +64,19 @@ export class OperationsSync {
     for (const object of Object.keys(UNPAID_STATUS) as (keyof typeof UNPAID_STATUS)[]) {
       if (!this.standard(object)) continue;
       const ids: string[] = [];
-      for (let page = 1; ; page++) {
+      let afterId: string | null = null;
+      for (;;) {
+        // Record IDs use newId's lowercase ASCII alphabet, so raw id comparisons match the query's LOWER(id) ordering.
+        const rules: FilterRule[] = [{ field: 'status', op: 'in', value: RECONCILABLE_STATUSES }];
+        if (afterId !== null) rules.push({ field: 'id', op: 'gt', value: afterId });
         const result = await this.records.query(actor, object, {
-          page,
+          filters: { match: 'all', rules },
           pageSize: 500,
           sort: { field: 'id', dir: 'asc' },
         });
         ids.push(...result.records.map((doc) => doc.id));
-        if (page * result.pageSize >= result.total) break;
+        if (result.records.length < result.pageSize) break;
+        afterId = result.records[result.records.length - 1]!.id;
       }
       for (const id of ids) await this.reconcileDocument(actor, object, id, RECONCILABLE_STATUSES);
     }

@@ -20,6 +20,7 @@ import { type Db, jsonText, parseJson } from '../db/database.ts';
 import { badRequest, conflict } from '../util.ts';
 import { fieldSecurityProblems, firstNewProblem } from './field-security.ts';
 import { MetadataService } from './metadata.ts';
+import { lockDeploymentRecords } from './record-locks.ts';
 import type { UserService } from './users.ts';
 
 const SETTING = 'currency';
@@ -154,6 +155,7 @@ export class CurrencyService {
   /** Changes the corporate currency (while it is the only one) and adds currencies. */
   async configure(input: CurrencyInput): Promise<CurrencyStatus> {
     await this.db.transaction(async (tx) => {
+      await lockDeploymentRecords(tx, true);
       await this.lockConfiguration(tx);
       const metadata = new MetadataService(tx);
       await metadata.load();
