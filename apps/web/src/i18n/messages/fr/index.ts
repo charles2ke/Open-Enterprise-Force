@@ -49,6 +49,7 @@ import setupGraphql from './setupGraphql.ts';
 import inbox from './inbox.ts';
 import operator from './operator.ts';
 import connectors from './connectors.ts';
+import setupCurrencies from './setupCurrencies.ts';
 
 const messages: Translation = {
   common,
@@ -101,6 +102,7 @@ const messages: Translation = {
   inbox,
   operator,
   connectors,
+  setupCurrencies,
 };
 
 export default messages;

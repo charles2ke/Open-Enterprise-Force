@@ -1,13 +1,18 @@
 import { createHash, generateKeyPairSync, type KeyObject, randomUUID, sign } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
-import type { RoleDef, RolePermissions, UserDTO } from '@titoforce/shared';
+import type { FieldDef, RoleDef, RolePermissions, UserDTO } from '@titoforce/shared';
+import { CURRENCY_DOCUMENTS, CURRENCY_FIELD } from '@titoforce/shared';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SignedXml } from 'xml-crypto';
 import { buildApp } from '../src/app.ts';
+import { currencyField } from '../src/platform/currency.ts';
+import { fieldSecurityProblems } from '../src/platform/field-security.ts';
+import { FULL_ACCESS } from '../src/platform/principal.ts';
 import { SecretBox } from '../src/platform/secret-box.ts';
 import { base32Decode, base32Encode, hotp, matchTotp, totp } from '../src/platform/totp.ts';
 import { safeNext } from '../src/routes/sso.ts';
+import { standardObjects } from '../src/seed/objects.ts';
 import type { Services } from '../src/services.ts';
 import { AppError } from '../src/util.ts';
 import { createTestServices, demoUser } from './helpers.ts';
@@ -230,6 +235,116 @@ describe('field permission checks', () => {
   const errorOf = (res: LightMyRequestResponse) => (res.json() as { error?: { message: string } }).error?.message;
   const saveRole = (role: RoleDef, fields: RolePermissions['fields'], description = role.description) =>
     asAdmin('PUT', `/api/roles/${role.id}`, { name: role.name, description, permissions: { ...role.permissions, fields } });
+
+  it('checks converted roll-up source, target and line-item parent currencies', () => {
+    const objects = standardObjects().map((def) => structuredClone(def));
+    const byName = new Map(objects.map((def) => [def.apiName, def]));
+    const lineParent = { ...structuredClone(byName.get('quote')!), apiName: 'quote_line_item', label: 'Quote Line Item', fields: [] as FieldDef[] };
+    lineParent.fields.push({ apiName: 'quote', label: 'Quote', type: 'lookup', referenceTo: 'quote' });
+    objects.push(lineParent);
+    byName.set(lineParent.apiName, lineParent);
+    for (const name of Object.keys(CURRENCY_DOCUMENTS)) byName.get(name)?.fields.push(currencyField(['USD', 'EUR']));
+    const addCurrencyRollup = (object: string, apiName: string, label: string, childObject: string, field = 'total') => {
+      byName.get(object)!.fields.push({
+        apiName,
+        label,
+        type: 'rollup',
+        formulaType: 'currency',
+        rollup: { childObject, relationshipField: 'account', fn: 'sum', field },
+      });
+    };
+    addCurrencyRollup('account', 'invoice_total', 'Invoice Total', 'invoice');
+    addCurrencyRollup('quote', 'invoice_total', 'Invoice Total', 'invoice');
+    addCurrencyRollup('quote_line_item', 'invoice_total', 'Invoice Total', 'invoice');
+    addCurrencyRollup('sales_order', 'invoice_line_total', 'Invoice Line Total', 'invoice_line', 'line_total');
+    const permissions: RolePermissions = {
+      setup: false,
+      viewSensitive: true,
+      manageAutomations: false,
+      manageAgents: false,
+      objects: { '*': FULL_ACCESS },
+    };
+
+    const problemsFor = (object: string) => {
+      const current = structuredClone(permissions);
+      current.fields = { [object]: { [CURRENCY_FIELD]: 'none' } };
+      return fieldSecurityProblems(objects, current, 'this role');
+    };
+    expect(problemsFor('invoice').some((problem) => problem.key === 'calc:account.invoice_total:invoice.currency_code')).toBe(true);
+    expect(problemsFor('quote').some((problem) => problem.key === 'calc:quote.invoice_total:quote.currency_code')).toBe(true);
+    expect(problemsFor('quote').some((problem) => problem.key === 'calc:quote_line_item.invoice_total:quote.currency_code')).toBe(true);
+
+    const restricted = (object: string, field: string) => fieldSecurityProblems(objects, {
+      ...permissions, fields: { [object]: { [field]: 'none' } },
+    }, 'this role');
+    expect(restricted('invoice', 'invoice_date').some((p) => p.key === 'calc:sales_order.invoice_line_total:invoice.invoice_date')).toBe(true);
+    expect(restricted('sales_order', 'order_date').some((p) => p.key === 'calc:sales_order.invoice_line_total:sales_order.order_date')).toBe(false);
+    expect(restricted('invoice_line', 'invoice').some((p) => p.key === 'calc:sales_order.invoice_line_total:invoice_line.invoice')).toBe(true);
+    expect(restricted('quote_line_item', 'quote').some((p) => p.key === 'calc:quote_line_item.invoice_total:quote_line_item.quote')).toBe(true);
+    const enabled = byName.get('invoice')!.fields;
+    byName.get('invoice')!.fields = enabled.filter((f) => f.apiName !== CURRENCY_FIELD);
+    expect(restricted('invoice', 'invoice_date').some((p) => p.key === 'calc:sales_order.invoice_line_total:invoice.invoice_date')).toBe(false);
+    byName.get('invoice')!.fields = enabled;
+
+    byName.get('quote_line_item')!.isCustom = true;
+    expect(problemsFor('quote').some((problem) => problem.key === 'calc:quote_line_item.invoice_total:quote.currency_code')).toBe(false);
+  });
+
+  it('checks currency dependencies when enabling several currencies and changing role permissions', async () => {
+    const accountRollup = {
+      apiName: 'invoice_currency_total',
+      label: 'Invoice Currency Total',
+      type: 'rollup' as const,
+      formulaType: 'currency' as const,
+      rollup: { childObject: 'invoice', relationshipField: 'account', fn: 'sum' as const, field: 'total' },
+    };
+    await s.metadata.addField('account', accountRollup);
+    const existing = (await s.users.getRole('marketing'))!;
+    const role: RoleDef = {
+      ...existing,
+      id: 'currency_visibility_test',
+      name: 'Currency Visibility Test',
+      permissions: { ...existing.permissions, objects: { '*': FULL_ACCESS }, fields: {} },
+    };
+    await s.users.upsertRole(role);
+    try {
+      await s.users.upsertRole({
+        ...role,
+        permissions: {
+          ...role.permissions,
+          objects: { '*': FULL_ACCESS, invoice: { ...FULL_ACCESS, create: false } },
+          fields: { invoice: { invoice_date: 'none' } },
+        },
+      });
+      await expect(s.currency.configure({ add: [{ currency: 'EUR', rate: 1.1 }] })).rejects.toThrow('Invoice Date');
+      expect(s.currency.settings().enabled).toBe(false);
+      await s.users.upsertRole({
+        ...role,
+        permissions: { ...role.permissions, fields: { invoice: { [CURRENCY_FIELD]: 'none' } } },
+      });
+      await expect(s.currency.configure({ add: [{ currency: 'EUR', rate: 1.1 }] })).rejects.toThrow(
+        'Roll-up Account Invoice Currency Total is calculated from Invoice Currency, which the Currency Visibility Test role cannot see; hide it as well',
+      );
+      expect(s.currency.settings().enabled).toBe(false);
+      await s.users.upsertRole({
+        ...role,
+        permissions: { ...role.permissions, fields: { quote: { [CURRENCY_FIELD]: 'none' } } },
+      });
+      await expect(s.currency.configure({ add: [{ currency: 'EUR', rate: 1.1 }] })).rejects.toThrow(
+        'Roll-up Quote Subtotal is calculated from Quote Currency, which the Currency Visibility Test role cannot see; hide it as well',
+      );
+      expect(s.currency.settings().enabled).toBe(false);
+      await s.users.upsertRole(role);
+
+      await s.currency.configure({ add: [{ currency: 'EUR', rate: 1.1 }] });
+      const response = await saveRole(role, { invoice: { [CURRENCY_FIELD]: 'none' } });
+      expect(errorOf(response)).toBe(
+        'Roll-up Account Invoice Currency Total is calculated from Invoice Currency, which this role cannot see; hide it as well',
+      );
+    } finally {
+      await s.users.deleteRole(role.id);
+    }
+  });
 
   it('rejects role settings that would show hidden values through a roll-up, its filter or its relationship', async () => {
     const marketing = (await s.users.getRole('marketing'))!;

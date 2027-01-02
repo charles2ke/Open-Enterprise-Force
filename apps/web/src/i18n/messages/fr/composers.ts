@@ -93,4 +93,21 @@ export default {
     addedTo: 'Réunion ajoutée à votre calendrier ({calendar})',
     calendarError: 'Réunion enregistrée, mais votre calendrier ne l’a pas acceptée : {error}',
   },
+
+  format: {
+    toggle: 'Mise en forme',
+    toolbar: 'Outils de mise en forme',
+    bold: 'Gras',
+    italic: 'Italique',
+    underline: 'Souligné',
+    heading: 'Titre',
+    bullets: 'Liste à puces',
+    numbers: 'Liste numérotée',
+    link: 'Lien',
+    linkAddress: 'Adresse du lien',
+    addLink: 'Ajouter le lien',
+    removeLink: 'Supprimer le lien',
+    image: 'Insérer une image',
+    imageInvalid: 'Choisissez une image PNG, JPEG, GIF ou WebP de {limit} maximum',
+  },
 } satisfies Translation['composers'];

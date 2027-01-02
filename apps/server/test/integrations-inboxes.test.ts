@@ -269,6 +269,71 @@ describe('shared inboxes', () => {
     expect((await as.james!('GET', `/api/inbox/conversations/${contract.id}`)).statusCode).toBe(404);
   });
 
+  it('gives new conversations to people by the inbox’s rules, else in turn', async () => {
+    const base = { name: 'Support', ownerId: ids.sofia, unmatched: 'case', memberIds: [ids.james, ids.noah] };
+    const configure = (assignment?: object, patch: object = {}) => as.admin!('PUT', `/api/setup/inboxes/${inboxId}`, { ...base, ...patch, assignment });
+    const rule = { sender: '', keyword: '', assigneeId: null as string | null };
+    const invalid: [object, string][] = [
+      [rule, 'Assignment rule 1: enter a sender or a keyword'],
+      [{ ...rule, sender: 'not an address' }, 'Assignment rule 1: the sender must be an email address or a domain, like ann@acme.com or acme.com'],
+      [{ ...rule, keyword: 'x', assigneeId: ids.priya }, 'Assignment rule 1: choose the owner or a member of the inbox'],
+    ];
+    for (const [r, message] of invalid) {
+      const res = await configure({ rules: [r], fallback: 'none', includeOwner: false });
+      expect([res.statusCode, res.json().error.message]).toEqual([400, message]);
+    }
+    const rules = [
+      { sender: '@Vip.example', keyword: '', assigneeId: ids.sofia },
+      { sender: '', keyword: 'past  DUE invoice', assigneeId: ids.noah },
+    ];
+    const saved = await configure({ rules, fallback: 'round_robin', includeOwner: false });
+    expect(saved.json().assignment).toEqual({
+      rules: [
+        { sender: 'vip.example', keyword: '', assigneeId: ids.sofia },
+        { sender: '', keyword: 'past DUE invoice', assigneeId: ids.noah },
+      ],
+      fallback: 'round_robin',
+      includeOwner: false,
+    });
+
+    let n = 0;
+    // Date headers have whole seconds: without this, mail could seem older than the inbox, which isn't assigned.
+    const soon = () => new Date(Date.now() + (n + 1) * 1000);
+    const receive = async (from: string, subject: string, text = 'Hello') => {
+      await mail.deliver(SUPPORT, 'INBOX', rfc822({ from, to: SUPPORT, subject, text, messageId: `<rule-${++n}@mail.example>`, date: soon() }));
+      await syncInbox();
+      return bySubject(await conversations('sofia'), subject)?.assignee?.id ?? null;
+    };
+    expect(await receive('ceo@eu.vip.example', 'From a subdomain')).toBe(ids.sofia);
+    expect(await receive('a@notvip.example', 'Money', 'About the past due\ninvoice')).toBe(ids.noah);
+    expect(await notifications('noah')).toContainEqual(['New email from a@notvip.example', 'Money', expect.stringMatching(/^\/inbox\/cnv_/)]);
+    // Everyone else takes turns, except the owner here.
+    const turns = [await receive('b@other.example', 'Turn 1'), await receive('c@other.example', 'Turn 2'), await receive('d@other.example', 'Turn 3')];
+    expect([...turns].slice(0, 2).sort()).toEqual([ids.james, ids.noah].sort());
+    expect(turns[2]).toBe(turns[0]);
+    // An assigned conversation stays with its person.
+    await mail.deliver(SUPPORT, 'INBOX', rfc822({ from: 'b@other.example', to: SUPPORT, subject: 'Re: Turn 1', messageId: '<rule-again@mail.example>', inReplyTo: '<rule-3@mail.example>', date: soon() }));
+    await syncInbox();
+    expect(bySubject(await conversations('sofia'), 'Turn 1')).toMatchObject({ messageCount: 2, assignee: { id: turns[0] } });
+
+    // Deactivated people are passed over: by rules and in turn.
+    await s.db.run('UPDATE users SET active = 0 WHERE id = ?', [ids.noah!]);
+    try {
+      expect(await receive('e@other.example', 'Another past due invoice')).toBe(ids.james);
+      expect(await receive('f@other.example', 'Turn 4')).toBe(ids.james);
+    } finally {
+      await s.db.run('UPDATE users SET active = 1 WHERE id = ?', [ids.noah!]);
+    }
+
+    // Rules of people who left go when the rules themselves aren't changed.
+    const left = await configure(undefined, { memberIds: [ids.james] });
+    expect(left.json().assignment).toMatchObject({ rules: [{ assigneeId: ids.sofia }], fallback: 'round_robin' });
+    await configure({ rules: [{ ...rule, keyword: 'in turn please' }], fallback: 'none', includeOwner: true });
+    expect(await receive('g@other.example', 'Nobody in particular')).toBeNull();
+    expect(await receive('h@other.example', 'In turn please')).not.toBeNull();
+    await configure({ rules: [], fallback: 'none', includeOwner: true });
+  });
+
   it('updates members, returning conversations of people who left to the team', async () => {
     const zoe = bySubject(await conversations('sofia'), 'Printer on fire');
     await as.sofia!('PATCH', `/api/inbox/conversations/${zoe.id}`, { assigneeId: ids.james });

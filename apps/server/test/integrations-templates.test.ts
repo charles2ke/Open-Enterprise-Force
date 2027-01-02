@@ -165,6 +165,7 @@ describe('email templates', () => {
     const render = (who: string, recordId: string, to?: string) => as[who]!('POST', `/api/email-templates/${template.id}/render`, { recordId, to });
 
     expect((await render('james', ann.id)).json()).toEqual({
+      html: null,
       subject: 'Hello Ann from James Chen',
       body: [
         'Dear Ann <ann@globex.example>,',
@@ -198,7 +199,7 @@ describe('email templates', () => {
     const contact = await s.records.create(james, 'contact', { first_name: 'Cy', last_name: 'Clark', email: 'cy@clark.example' });
     const account = await s.records.create(james, 'account', { name: 'Clark Co' });
     const template = await create('james', { name: 'For contacts', object: 'contact', subject: 'Hi {{ record.first_name }}', body: '' });
-    expect((await as.james!('POST', `/api/email-templates/${template.id}/render`, { recordId: contact.id })).json()).toEqual({ subject: 'Hi Cy', body: '' });
+    expect((await as.james!('POST', `/api/email-templates/${template.id}/render`, { recordId: contact.id })).json()).toEqual({ subject: 'Hi Cy', body: '', html: null });
     expect(await error(as.james!('POST', `/api/email-templates/${template.id}/render`, { recordId: account.id }))).toEqual([
       400,
       'bad_request',

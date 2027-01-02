@@ -2,6 +2,7 @@ import type {
   ConversationQuery,
   ConversationUpdate,
   CreateSharedInboxRequest,
+  InboxAssignment,
   InboxConversationDetail,
   InboxConversationDTO,
   InboxMessageDTO,
@@ -40,6 +41,7 @@ export interface InboxMessage {
   inReplyTo: string | null;
   direction: 'inbound' | 'outbound';
   subject: string;
+  text: string;
   from: { address: string; name: string | null };
   to: string[];
   cc: string[];
@@ -73,6 +75,7 @@ interface InboxRow {
   owner_id: string;
   owner_name: string;
   owner_active: number | boolean;
+  assignment: unknown;
   created_at: string;
   provider: string;
   address: string | null;
@@ -100,7 +103,7 @@ interface ConversationRow {
   last_message_at: string;
 }
 
-const INBOX_SELECT = `SELECT i.id, i.account_id, i.name, i.owner_id, u.name AS owner_name, u.active AS owner_active, i.created_at,
+const INBOX_SELECT = `SELECT i.id, i.account_id, i.name, i.owner_id, u.name AS owner_name, u.active AS owner_active, i.assignment, i.created_at,
     a.provider, a.address, a.settings, a.status, a.last_sync_at, a.last_error
   FROM shared_inboxes i JOIN connected_accounts a ON a.id = i.account_id JOIN users u ON u.id = i.owner_id`;
 
@@ -110,6 +113,16 @@ const CONVERSATION_SELECT = `SELECT c.id, c.inbox_id, i.name AS inbox_name, i.ac
 
 /** Whether the user works in the inbox: its owner or one of its members. */
 const MEMBER_OF = '(i.owner_id = ? OR EXISTS (SELECT 1 FROM shared_inbox_members m WHERE m.inbox_id = i.id AND m.user_id = ?))';
+
+const MANUAL: InboxAssignment = { rules: [], fallback: 'none', includeOwner: true };
+
+/** Whether an email is from the address, or from the domain or one of its subdomains. */
+function fromSender(address: string, sender: string): boolean {
+  const from = address.toLowerCase();
+  if (sender.includes('@')) return from === sender;
+  const domain = from.slice(from.lastIndexOf('@') + 1);
+  return domain === sender || domain.endsWith(`.${sender}`);
+}
 
 const UNMATCHED_LABEL = { lead: 'leads', case: 'cases' } as const;
 
@@ -155,11 +168,12 @@ export class InboxService {
     const settings: StoredSettings = { ...account.settings, syncEmail: true, syncCalendar: false, unmatched: clean.unmatched };
     await this.d.db.transaction(async (tx) => {
       await this.assertNameFree(tx, clean.name);
-      await tx.run('INSERT INTO shared_inboxes (id, account_id, name, owner_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+      await tx.run('INSERT INTO shared_inboxes (id, account_id, name, owner_id, assignment, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
         id,
         account.id,
         clean.name,
         clean.ownerId,
+        JSON.stringify(clean.assignment),
         principal.userId,
         now,
         now,
@@ -178,14 +192,20 @@ export class InboxService {
 
   async update(principal: Principal, id: string, input: SharedInboxInput): Promise<SharedInboxDTO> {
     assertSetup(principal);
-    const current = await this.d.db.get<{ account_id: string }>('SELECT account_id FROM shared_inboxes WHERE id = ?', [id]);
+    const current = await this.d.db.get<{ account_id: string; assignment: unknown }>('SELECT account_id, assignment FROM shared_inboxes WHERE id = ?', [id]);
     if (!current) throw notFound('Shared inbox not found');
-    const clean = await this.validate(input);
+    const clean = await this.validate(input, parseJson<InboxAssignment>(current.assignment, MANUAL));
     const account = (await this.d.accounts.get(current.account_id))!;
     const now = nowIso();
     await this.d.db.transaction(async (tx) => {
       await this.assertNameFree(tx, clean.name, id);
-      await tx.run('UPDATE shared_inboxes SET name = ?, owner_id = ?, updated_at = ? WHERE id = ?', [clean.name, clean.ownerId, now, id]);
+      await tx.run('UPDATE shared_inboxes SET name = ?, owner_id = ?, assignment = ?, updated_at = ? WHERE id = ?', [
+        clean.name,
+        clean.ownerId,
+        JSON.stringify(clean.assignment),
+        now,
+        id,
+      ]);
       await this.setMembers(tx, id, clean.memberIds);
       // The owner's sign-in keeps working: credentials belong to the mailbox, not to the user.
       await tx.run('UPDATE connected_accounts SET user_id = ?, settings = ?, updated_at = ? WHERE id = ?', [
@@ -221,7 +241,7 @@ export class InboxService {
     });
   }
 
-  private async validate(input: SharedInboxInput): Promise<SharedInboxInput> {
+  private async validate(input: SharedInboxInput, current: InboxAssignment = MANUAL): Promise<Required<SharedInboxInput>> {
     const name = (input.name ?? '').replace(/\s+/g, ' ').trim();
     if (!name) throw badRequest('Name is required');
     if (name.length > 80) throw badRequest('The name can be at most 80 characters');
@@ -240,7 +260,26 @@ export class InboxService {
       const rows = await this.d.db.all<{ id: string }>(`SELECT id FROM users WHERE active = 1 AND is_agent = 0 AND id IN (${placeholders(part.length)})`, part);
       if (rows.length !== part.length) throw badRequest('Members must be active users');
     }
-    return { name, ownerId: owner.id, unmatched: input.unmatched, memberIds };
+    const people = new Set([owner.id, ...memberIds]);
+    // Rules that stay as they are lose the people who left the inbox; new ones must name someone in it.
+    const assignment = input.assignment
+      ? this.validateAssignment(input.assignment, people)
+      : { ...current, rules: current.rules.filter((r) => !r.assigneeId || people.has(r.assigneeId)) };
+    return { name, ownerId: owner.id, unmatched: input.unmatched, memberIds, assignment };
+  }
+
+  private validateAssignment(input: InboxAssignment, people: Set<string>): InboxAssignment {
+    const rules = input.rules.map((r, i) => {
+      const sender = r.sender.trim().toLowerCase().replace(/^@/, '');
+      const keyword = r.keyword.replace(/\s+/g, ' ').trim();
+      if (!sender && !keyword) throw badRequest(`Assignment rule ${i + 1}: enter a sender or a keyword`);
+      if (sender && (/\s/.test(sender) || !sender.includes('.') || sender.split('@').length > 2)) {
+        throw badRequest(`Assignment rule ${i + 1}: the sender must be an email address or a domain, like ann@acme.com or acme.com`);
+      }
+      if (r.assigneeId && !people.has(r.assigneeId)) throw badRequest(`Assignment rule ${i + 1}: choose the owner or a member of the inbox`);
+      return { sender, keyword, assigneeId: r.assigneeId };
+    });
+    return { rules, fallback: input.fallback, includeOwner: input.includeOwner };
   }
 
   private async assertNameFree(db: Db, name: string, except?: string): Promise<void> {
@@ -278,6 +317,7 @@ export class InboxService {
         lastError: r.last_error,
         owner: { id: r.owner_id, name: r.owner_name, active: !!Number(r.owner_active) },
         unmatched: unmatched === 'case' ? 'case' : 'lead',
+        assignment: parseJson<InboxAssignment>(r.assignment, MANUAL),
         members: members.filter((m) => m.inbox_id === r.id).map((m) => ({ id: m.id, name: m.name })),
         openConversations: Number(open.find((o) => o.inbox_id === r.id)?.n ?? 0),
         createdAt: r.created_at,
@@ -321,8 +361,41 @@ export class InboxService {
   // ---------- conversations ----------
 
   /**
+   * Who a customer's email goes to, by the inbox's rules (in the transaction that logs it). People who have been
+   * deactivated are passed over.
+   */
+  private async pickAssignee(db: Db, inboxId: string, m: InboxMessage): Promise<string | null> {
+    // Locks the inbox, so two emails logged at once don't go to the same person.
+    await db.run('UPDATE shared_inboxes SET last_assigned_id = last_assigned_id WHERE id = ?', [inboxId]);
+    const inbox = await db.get<{ owner_id: string; assignment: unknown; last_assigned_id: string | null }>(
+      'SELECT owner_id, assignment, last_assigned_id FROM shared_inboxes WHERE id = ?',
+      [inboxId],
+    );
+    if (!inbox) return null;
+    const { rules, fallback, includeOwner } = parseJson<InboxAssignment>(inbox.assignment, MANUAL);
+    if (!rules.length && fallback === 'none') return null;
+    const active = (
+      await db.all<{ id: string }>(
+        'SELECT id FROM users WHERE active = 1 AND (id = ? OR id IN (SELECT user_id FROM shared_inbox_members WHERE inbox_id = ?)) ORDER BY id',
+        [inbox.owner_id, inboxId],
+      )
+    ).map((u) => u.id);
+    const text = `${m.subject}\n${m.text}`.replace(/\s+/g, ' ').toLowerCase();
+    const rule = rules.find(
+      (r) => (!r.sender || fromSender(m.from.address, r.sender)) && (!r.keyword || text.includes(r.keyword.toLowerCase())) && (!r.assigneeId || active.includes(r.assigneeId)),
+    );
+    if (rule?.assigneeId) return rule.assigneeId;
+    if (!rule && fallback === 'none') return null;
+    const turns = active.filter((id) => includeOwner || id !== inbox.owner_id);
+    const next = turns.find((id) => id > (inbox.last_assigned_id ?? '')) ?? turns[0];
+    if (!next) return null;
+    await db.run('UPDATE shared_inboxes SET last_assigned_id = ? WHERE id = ?', [next, inboxId]);
+    return next;
+  }
+
+  /**
    * Adds a logged email to its conversation (in the transaction that logged it). Conversations open when the customer
-   * writes; replies leave them as they are. Mail from before the inbox existed only opens conversations still waiting for an answer.
+   * writes, and go to someone by the inbox's rules when nobody has them; replies leave them as they are. Mail from before the inbox existed only opens conversations still waiting for an answer.
    */
   async record(db: Db, inbox: AccountInbox, m: InboxMessage): Promise<InboxNotice | null> {
     type Current = { id: string; status: string; assignee_id: string | null; last_direction: string; last_message_at: string; subject: string };
@@ -359,12 +432,15 @@ export class InboxService {
     let status = conversation.status;
     if (latest && inbound) status = 'open';
     else if (latest && m.sentAt < inbox.createdAt) status = 'done';
+    let assignee = conversation.assignee_id;
+    if (!assignee && latest && inbound && m.sentAt >= inbox.createdAt) assignee = await this.pickAssignee(db, inbox.id, m);
     await db.run(
-      `UPDATE inbox_conversations SET message_count = message_count + 1, status = ?, record_id = COALESCE(?, record_id),
+      `UPDATE inbox_conversations SET message_count = message_count + 1, status = ?, assignee_id = COALESCE(assignee_id, ?), record_id = COALESCE(?, record_id),
          counterpart = COALESCE(counterpart, ?), counterpart_name = COALESCE(counterpart_name, ?), last_direction = ?, last_message_at = ?, updated_at = ?
        WHERE id = ?`,
       [
         status,
+        assignee,
         latest ? m.recordId : null,
         counterpart.address,
         counterpart.name,
@@ -374,8 +450,8 @@ export class InboxService {
         conversation.id,
       ],
     );
-    if (!latest || !inbound || !conversation.assignee_id) return null;
-    return { userId: conversation.assignee_id, conversationId: conversation.id, subject: conversation.subject, from: m.from.name || m.from.address };
+    if (!latest || !inbound || !assignee) return null;
+    return { userId: assignee, conversationId: conversation.id, subject: conversation.subject, from: m.from.name || m.from.address };
   }
 
   /**
@@ -392,13 +468,14 @@ export class InboxService {
       thread_key: string | null;
       in_reply_to: string | null;
       subject: string;
+      text_body: string | null;
       from_address: string;
       from_name: string | null;
       to_addresses: unknown;
       cc_addresses: unknown;
       sent_at: string;
     }>(
-      `SELECT id, account_id, activity_id, direction, message_id, thread_key, in_reply_to, subject, from_address, from_name, to_addresses, cc_addresses, sent_at
+      `SELECT id, account_id, activity_id, direction, message_id, thread_key, in_reply_to, subject, text_body, from_address, from_name, to_addresses, cc_addresses, sent_at
        FROM email_messages WHERE message_id = ? AND activity_id IS NOT NULL`,
       [messageId],
     );
@@ -416,6 +493,7 @@ export class InboxService {
         inReplyTo: e.in_reply_to,
         direction: e.direction,
         subject: e.subject,
+        text: e.text_body ?? '',
         from: { address: e.from_address, name: e.from_name },
         to,
         cc,
@@ -593,6 +671,7 @@ export class InboxService {
       cc: input.cc,
       subject,
       body: input.body,
+      html: input.html,
       accountId: row.account_id,
       inReplyTo: last.activity_id,
       attachmentIds: input.attachmentIds,

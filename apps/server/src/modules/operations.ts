@@ -1,12 +1,17 @@
+import type { FilterRule } from '@titoforce/shared';
 import type { AutomationService } from '../automation/engine.ts';
 import type { EventBus, RecordChangeEvent } from '../platform/events.ts';
 import type { MetadataService } from '../platform/metadata.ts';
 import { type Principal, systemPrincipal } from '../platform/principal.ts';
 import { type RecordService, same } from '../platform/records.ts';
+import { AppError } from '../util.ts';
 
 /** The status a document returns to once no payment is applied to it. */
 const UNPAID_STATUS = { invoice: 'Sent', vendor_bill: 'Approved' } as const;
 const PAYMENT_STATUSES = ['Paid', 'Partially Paid'];
+const RECONCILABLE_STATUSES = ['Sent', 'Approved', ...PAYMENT_STATUSES];
+const PAYMENT_SNAPSHOT_FIELDS = ['status', 'amount_paid', 'balance_due'] as const;
+class PaymentSnapshotChanged extends Error {}
 /** Stock movement fields that change stock on hand. */
 const STOCK_FIELDS = ['quantity_change', 'inventory_item'];
 
@@ -46,14 +51,70 @@ export class OperationsSync {
 
   /** Re-evaluates the invoice or vendor bill a payment was deleted from or moved off; void documents stay void. */
   private async reconcilePayment(e: RecordChangeEvent): Promise<void> {
-    for (const [object, unpaid] of Object.entries(UNPAID_STATUS)) {
+    for (const object of Object.keys(UNPAID_STATUS) as (keyof typeof UNPAID_STATUS)[]) {
       const id = e.previous?.fields[object];
       if (typeof id !== 'string' || (e.type === 'updated' && id === e.record.fields[object]) || !this.standard(object)) continue;
+      await this.reconcileDocument(this.actor(e), object, id, PAYMENT_STATUSES);
+    }
+  }
+
+  /** Reconciles payment-derived statuses after currency-rate roll-ups are refreshed without record events. */
+  async reconcilePaymentStatuses(): Promise<void> {
+    const actor = systemPrincipal('Operations', 'automation');
+    for (const object of Object.keys(UNPAID_STATUS) as (keyof typeof UNPAID_STATUS)[]) {
+      if (!this.standard(object)) continue;
+      const ids: string[] = [];
+      let afterId: string | null = null;
+      for (;;) {
+        // Record IDs use newId's lowercase ASCII alphabet, so raw id comparisons match the query's LOWER(id) ordering.
+        const rules: FilterRule[] = [{ field: 'status', op: 'in', value: RECONCILABLE_STATUSES }];
+        if (afterId !== null) rules.push({ field: 'id', op: 'gt', value: afterId });
+        const result = await this.records.query(actor, object, {
+          filters: { match: 'all', rules },
+          pageSize: 500,
+          sort: { field: 'id', dir: 'asc' },
+        });
+        ids.push(...result.records.map((doc) => doc.id));
+        if (result.records.length < result.pageSize) break;
+        afterId = result.records[result.records.length - 1]!.id;
+      }
+      for (const id of ids) await this.reconcileDocument(actor, object, id, RECONCILABLE_STATUSES);
+    }
+  }
+
+  private async reconcileDocument(
+    actor: Principal,
+    object: keyof typeof UNPAID_STATUS,
+    id: string,
+    eligibleStatuses: string[],
+  ): Promise<void> {
+    for (;;) {
       const doc = await this.records.getRaw(id);
       const status = doc?.fields.status;
-      if (!doc || doc.object !== object || typeof status !== 'string' || !PAYMENT_STATUSES.includes(status)) continue;
-      const next = !(Number(doc.fields.amount_paid) > 0) ? unpaid : Number(doc.fields.balance_due) > 0 ? 'Partially Paid' : 'Paid';
-      if (next !== status) await this.records.update(this.actor(e), object, id, { status: next });
+      if (!doc || doc.object !== object || typeof status !== 'string' || !eligibleStatuses.includes(status)) return;
+      const next = !(Number(doc.fields.amount_paid) > 0)
+        ? UNPAID_STATUS[object]
+        : Number(doc.fields.balance_due) > 0 ? 'Partially Paid' : 'Paid';
+      if (next === status) return;
+      try {
+        await this.records.update(actor, object, id, { status: next }, {
+          expectedUpdatedAt: doc.updatedAt,
+          beforeUpdate: async (tx) => {
+            const current = await this.records.getRaw(id, tx);
+            if (!current || current.object !== object ||
+              PAYMENT_SNAPSHOT_FIELDS.some((field) => !same(current.fields[field], doc.fields[field]))) {
+              throw new PaymentSnapshotChanged();
+            }
+          },
+        });
+        return;
+      } catch (err) {
+        if (err instanceof AppError && err.code === 'not_found') {
+          const current = await this.records.getRaw(id);
+          if (!current || current.object !== object) return;
+        }
+        if (!(err instanceof PaymentSnapshotChanged || (err instanceof AppError && err.code === 'edit_conflict'))) throw err;
+      }
     }
   }
 

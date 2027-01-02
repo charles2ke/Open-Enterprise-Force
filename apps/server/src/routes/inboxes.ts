@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Services } from '../services.ts';
-import { params, parse, principalOf, query } from './http.ts';
+import { HTML_LIMIT, params, parse, principalOf, query } from './http.ts';
 import * as schemas from './schemas.ts';
 
 /** Shared inboxes: set up in Setup, worked in by their members. */
@@ -37,7 +37,7 @@ export function inboxRoutes(app: FastifyInstance, s: Services): void {
     s.integrations.inboxes.updateConversation(principalOf(req), params(req).id!, parse(schemas.conversationUpdate, req.body)),
   );
 
-  app.post('/api/inbox/conversations/:id/reply', changes, async (req, reply) => {
+  app.post('/api/inbox/conversations/:id/reply', { ...changes, bodyLimit: HTML_LIMIT }, async (req, reply) => {
     const result = await s.integrations.inboxes.reply(principalOf(req), params(req).id!, parse(schemas.inboxReply, req.body));
     reply.code(201);
     return result;

@@ -2,6 +2,7 @@ import type { Translation } from '../../index.ts';
 
 export default {
   title: '売上予測',
+  unavailable: '商談の通貨が非表示になっているか、為替レートがないため、売上予測を表示できません。',
   subtitle: { other: '今月の初めから {count} か月以内に完了予定の{objects}です。' },
   opportunities: '商談',
 

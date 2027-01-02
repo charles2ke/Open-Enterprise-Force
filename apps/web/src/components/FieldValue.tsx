@@ -21,8 +21,8 @@ export function UserChip({ id, name, size = 'xs' }: { id: string; name?: string;
   );
 }
 
-/** Rich, read-only rendering of a field value. */
-export function FieldValue({ field, value, refs }: { field: FieldDef | undefined; value: unknown; refs?: RefMap }) {
+/** Rich, read-only rendering of a field value. `currency`: that of its record, see recordCurrency. */
+export function FieldValue({ field, value, refs, currency }: { field: FieldDef | undefined; value: unknown; refs?: RefMap; currency?: string | null }) {
   if (field?.type === 'checkbox' || (field?.type === 'formula' && field.formulaType === 'checkbox')) {
     return value ? <Check className="size-4 text-emerald-600" aria-label={t('common.yes')} /> : <span className="text-slate-300">—</span>;
   }
@@ -30,7 +30,7 @@ export function FieldValue({ field, value, refs }: { field: FieldDef | undefined
   if (!field) return <>{formatValue(undefined, value)}</>;
   const kind = numberFormat(field);
   if (kind && typeof value === 'number') {
-    return <span className={value < 0 ? 'text-rose-600 tabular-nums' : 'tabular-nums'}>{formatNumber(value, kind, field.precision)}</span>;
+    return <span className={value < 0 ? 'text-rose-600 tabular-nums' : 'tabular-nums'}>{formatNumber(value, kind, field.precision, currency)}</span>;
   }
   switch (field.type) {
     case 'picklist': {

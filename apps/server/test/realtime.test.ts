@@ -3,9 +3,11 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import { buildApp } from '../src/app.ts';
+import type { RecordChangeEvent } from '../src/platform/events.ts';
+import { RealtimeHub } from '../src/platform/realtime.ts';
 import type { Services } from '../src/services.ts';
 import type { Platform } from '../src/tenancy/platform.ts';
-import { createTestPlatform } from './helpers.ts';
+import { createTestPlatform, principal } from './helpers.ts';
 
 type Message<T extends RealtimeServerMessage['type']> = Extract<RealtimeServerMessage, { type: T }>;
 
@@ -441,6 +443,39 @@ describe('realtime messages', () => {
 });
 
 describe('realtime hub', () => {
+  it('publishes notifications before discovering any peers', async () => {
+    const hub = new RealtimeHub();
+    const publish = vi.fn();
+    hub.publish = publish;
+    const notification = { id: 'ntf_peerless', title: 'Review', body: null, link: null, read: false, createdAt: new Date().toISOString() };
+    hub.notify('usr_recipient', notification);
+    expect(publish).toHaveBeenCalledWith({ kind: 'notification', userId: 'usr_recipient', notification });
+    await hub.close();
+  });
+
+  it('publishes record changes before discovering any peers', async () => {
+    const hub = new RealtimeHub();
+    const publish = vi.fn();
+    hub.publish = publish;
+    const by = await principal(s, 'maria');
+
+    hub.recordChanged({
+      type: 'created',
+      object: 'account',
+      record: { id: 'rec_1' } as RecordChangeEvent['record'],
+      previous: null,
+      changed: [],
+      principal: by,
+    });
+    await hub.flush();
+
+    expect(publish).toHaveBeenCalledWith({
+      kind: 'records',
+      changes: [{ type: 'created', object: 'account', record: { id: 'rec_1' }, previous: null, by: by.userId }],
+    });
+    await hub.close();
+  });
+
   it('closes every connection when the organization shuts down', async () => {
     const maria = await connectAs('maria');
     expect(s.realtime.connectionCount).toBeGreaterThan(0);

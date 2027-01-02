@@ -93,4 +93,21 @@ export default {
     addedTo: 'Meeting zu Ihrem Kalender hinzugefügt ({calendar})',
     calendarError: 'Meeting gespeichert, aber Ihr Kalender hat es nicht angenommen: {error}',
   },
+
+  format: {
+    toggle: 'Formatierung',
+    toolbar: 'Formatierungswerkzeuge',
+    bold: 'Fett',
+    italic: 'Kursiv',
+    underline: 'Unterstrichen',
+    heading: 'Überschrift',
+    bullets: 'Aufzählung',
+    numbers: 'Nummerierte Liste',
+    link: 'Link',
+    linkAddress: 'Adresse des Links',
+    addLink: 'Link hinzufügen',
+    removeLink: 'Link entfernen',
+    image: 'Bild einfügen',
+    imageInvalid: 'Wählen Sie ein PNG-, JPEG-, GIF- oder WebP-Bild mit höchstens {limit}',
+  },
 } satisfies Translation['composers'];

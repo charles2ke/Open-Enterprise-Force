@@ -1,5 +1,8 @@
 import {
   API_NAME_RE,
+  CURRENCY_DOCUMENTS,
+  CURRENCY_FIELD,
+  DEFAULT_CURRENCY,
   ExpressionError,
   expressionIdentifiers,
   FIELD_TYPES,
@@ -12,6 +15,7 @@ import {
 } from '@titoforce/shared';
 import { type Db, parseJson } from '../db/database.ts';
 import { badRequest, conflict, notFound, nowIso } from '../util.ts';
+import { type Currencies, loadCurrencies } from './currency.ts';
 import { deleteTranslations } from './translations.ts';
 
 const FORMULA_TYPES: FormulaResultType[] = ['number', 'currency', 'percent', 'text', 'date', 'checkbox'];
@@ -36,6 +40,11 @@ type ObjectInput = Omit<ObjectDef, 'fields' | 'createdAt' | 'updatedAt'>;
 export class MetadataService {
   private db: Db;
   private cache = new Map<string, ObjectDef>();
+  /** Kept with the definitions, which every service working with amounts already has. */
+  currencies: Currencies = { ...DEFAULT_CURRENCY, rates: [] };
+  /** The latest load that started, and the latest one whose result is in the cache. */
+  private started = 0;
+  private loaded = 0;
   /** Checks the definition an object or field change would produce, before it is saved (set in services.ts). */
   validateChange: ((next: ObjectDef) => Promise<void>) | null = null;
   /** Called whenever the object definitions were (re)loaded after a change. */
@@ -45,13 +54,26 @@ export class MetadataService {
     this.db = db;
   }
 
+  /** Loads the definitions after a change. */
   async load(): Promise<void> {
-    const objects = await this.db.all<{ api_name: string; definition: string; is_custom: number; created_at: string; updated_at: string }>(
+    await this.reload();
+    this.onChange?.();
+  }
+
+  /** Loads the definitions without announcing a change. */
+  async reload(db: Db = this.db): Promise<void> {
+    const run = ++this.started;
+    const objects = await db.all<{ api_name: string; definition: string; is_custom: number; created_at: string; updated_at: string }>(
       'SELECT * FROM objects',
     );
-    const fields = await this.db.all<{ object_api_name: string; definition: string; sort_order: number }>(
+    const fields = await db.all<{ object_api_name: string; definition: string; sort_order: number }>(
       'SELECT * FROM fields ORDER BY object_api_name, sort_order',
     );
+    const currencies = await loadCurrencies(db);
+    // A load that started later has already stored a newer state.
+    if (run < this.loaded) return;
+    this.loaded = run;
+    this.currencies = currencies;
     this.cache.clear();
     for (const o of objects) {
       const def = parseJson<ObjectInput>(o.definition, {} as ObjectInput);
@@ -64,7 +86,6 @@ export class MetadataService {
         fields: fields.filter((f) => f.object_api_name === o.api_name).map((f) => parseJson<FieldDef>(f.definition, {} as FieldDef)),
       });
     }
-    this.onChange?.();
   }
 
   list(): ObjectDef[] {
@@ -173,6 +194,14 @@ export class MetadataService {
   validateField(def: ObjectDef, f: FieldDef, known: Map<string, ObjectDef> = this.cache): void {
     if (!API_NAME_RE.test(f.apiName)) throw badRequest(`Invalid API name "${f.apiName}": use lowercase letters, numbers and underscores`);
     if (RESERVED.has(f.apiName)) throw badRequest(`"${f.apiName}" is a reserved name`);
+    if (f.apiName === CURRENCY_FIELD && !f.isCustom && Object.hasOwn(CURRENCY_DOCUMENTS, def.apiName)) {
+      if (f.type !== 'picklist') throw badRequest('Managed currency field must remain a picklist');
+      const active = this.currencies.active;
+      const values = f.options?.map((option) => option.value) ?? [];
+      if (!this.currencies.enabled || values.length !== active.length || active.some((code) => !values.includes(code))) {
+        throw badRequest('Managed currency options must match active currencies');
+      }
+    }
     if (f.apiName === 'name' && (def.nameTemplate || def.nameField !== 'name' || f.type !== 'text')) {
       throw badRequest('"name" is reserved for the text record-name field');
     }
@@ -300,6 +329,10 @@ export class MetadataService {
     const def = this.require(apiName);
     const current = def.fields.find((f) => f.apiName === fieldApi);
     if (!current) throw notFound(`Unknown field ${fieldApi}`);
+    if (Object.hasOwn(CURRENCY_DOCUMENTS, apiName) && fieldApi === CURRENCY_FIELD && !current.isCustom &&
+      'isCustom' in patch && patch.isCustom !== current.isCustom) {
+      throw badRequest('Managed currency field properties cannot be changed');
+    }
     if (patch.type && patch.type !== current.type) throw badRequest('Changing a field type is not supported; create a new field instead');
     const field: FieldDef = { ...current, ...patch, apiName: current.apiName, type: current.type, isCustom: current.isCustom };
     const next = { ...def, fields: def.fields.map((f) => (f.apiName === fieldApi ? field : f)) };

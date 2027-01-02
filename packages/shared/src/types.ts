@@ -1,5 +1,7 @@
 // Shared domain types for the titoForce platform (used by server and web).
 
+import type { CurrencySettings } from './currency.ts';
+
 export const FIELD_TYPES = [
   'text',
   'longtext',
@@ -120,6 +122,8 @@ export interface CrmRecord {
   fields: RecordData;
   /** What the signed-in user may do with this record, including access granted by sharing rules. */
   access?: RecordAccess;
+  /** The currency of the record's amounts and its rate to the corporate currency (only with several currencies). */
+  currency?: { code: string; rate: number };
 }
 
 export interface RecordAccess {
@@ -263,6 +267,7 @@ export interface SessionInfo {
   user: UserDTO;
   permissions: RolePermissions;
   organization: OrganizationInfo;
+  currency: CurrencySettings;
 }
 
 /** Response of POST /api/auth/login: a session, or a second step. */
@@ -699,6 +704,8 @@ export interface ReportResult {
   total: number;
   metricLabel: string;
   format: 'number' | 'currency' | 'percent';
+  /** Currency of the values (the corporate currency), when they are amounts. */
+  currency?: string;
 }
 
 export interface DashboardWidget {
@@ -1066,6 +1073,8 @@ export interface SendEmailRequest {
   cc?: string[];
   subject: string;
   body: string;
+  /** The message with formatting, links and images: replaces `body`, which the recipient's plain-text version is then made from. */
+  html?: string | null;
   /** Mailbox to send from (default: the user's first mailbox that can send, then the organization relay); may be a shared inbox's. */
   accountId?: string | null;
   /** Activity id of the email being answered (sets the threading headers). */
@@ -1098,6 +1107,8 @@ export interface EmailTemplateDTO {
   object: string | null;
   subject: string;
   body: string;
+  /** The formatted message, if the template has formatting (`body` is then its plain-text version). */
+  html: string | null;
   /** Organization templates are managed in Setup and offered to everyone; the others are the user's own. */
   shared: boolean;
   ownerId: string | null;
@@ -1112,6 +1123,8 @@ export interface EmailTemplateInput {
   object?: string | null;
   subject: string;
   body: string;
+  /** A message with formatting: replaces `body`. Without it the template is plain text. */
+  html?: string | null;
   /** Create an organization template (needs Setup access). Cannot change later. */
   shared?: boolean;
 }
@@ -1123,6 +1136,7 @@ export interface EmailTemplateInput {
 export interface RenderedEmailTemplate {
   subject: string;
   body: string;
+  html: string | null;
 }
 
 // ---------- Shared inboxes ----------
@@ -1144,8 +1158,27 @@ export interface SharedInboxDTO extends SharedInboxRef {
   /** Senders matching no record become a lead or a case. */
   unmatched: 'lead' | 'case';
   members: { id: string; name: string }[];
+  assignment: InboxAssignment;
   openConversations: number;
   createdAt: string;
+}
+
+/** Who gets an inbox's new conversations: the first rule that matches decides, then `fallback`. */
+export interface InboxAssignment {
+  rules: InboxAssignmentRule[];
+  fallback: 'none' | 'round_robin';
+  /** Whether the inbox's owner takes turns too (the members always do). */
+  includeOwner: boolean;
+}
+
+/** Matches when the email meets every condition given. */
+export interface InboxAssignmentRule {
+  /** An address (ann@acme.com) or a domain (acme.com, including its subdomains). */
+  sender: string;
+  /** Words the subject or the message contains, in any case. */
+  keyword: string;
+  /** The owner or a member; null: whose turn it is. */
+  assigneeId: string | null;
 }
 
 export interface SharedInboxInput {
@@ -1153,6 +1186,8 @@ export interface SharedInboxInput {
   ownerId: string;
   unmatched: 'lead' | 'case';
   memberIds: string[];
+  /** Kept as it is when omitted. */
+  assignment?: InboxAssignment;
 }
 
 export interface CreateSharedInboxRequest extends SharedInboxInput {
@@ -1219,6 +1254,8 @@ export interface ConversationQuery {
 /** Answers the customer from the inbox's address (the reply goes to the sender of the latest message from outside). */
 export interface InboxReplyRequest {
   body: string;
+  /** The message with formatting; replaces `body`. */
+  html?: string | null;
   cc?: string[];
   attachmentIds?: string[];
   track?: boolean;
@@ -1398,6 +1435,8 @@ export interface PublicConfig {
 
 export type DeployComponentType =
   | 'object'
+  /** A custom field only production has (id `object.field`). Other fields are deployed with their object. */
+  | 'field'
   | 'layout'
   | 'translation'
   | 'app'
@@ -1420,7 +1459,7 @@ export interface DeployComponent {
   /** The object a layout, automation, approval process or report belongs to. */
   object: string | null;
   objectLabel: string | null;
-  /** Only new and changed components can be deployed; deployments never delete anything in production. */
+  /** New and changed components can be deployed; production-only ones are kept unless selected for deletion. */
   status: DeployComponentStatus;
   /** Objects: fields; translations: labels. Production-only items are kept when deploying. */
   items?: { added: number; changed: number; productionOnly: number };
@@ -1438,10 +1477,16 @@ export interface DeploymentRecord {
   sourceName: string;
   targetId: string;
   deployedBy: string;
-  components: { type: DeployComponentType; id: string; label: string }[];
+  /** `action` is missing on deployments made before components could be deleted, which only deployed. */
+  components: { type: DeployComponentType; id: string; label: string; action?: 'deploy' | 'delete' | 'restore' }[];
   status: 'succeeded' | 'failed';
   error: string | null;
   createdAt: string;
+  canUndo: boolean;
+  undoneBy: string | null;
+  undoneAt: string | null;
+  /** The deployment this one undid. */
+  undoOf: string | null;
 }
 
 // ---------- Page layouts ----------
@@ -1531,4 +1576,27 @@ export type RealtimeClientMessage =
 export interface EditConflictDetails {
   updatedAt: string;
   fields: { apiName: string; label: string; value: unknown; by: string | null; at: string }[];
+}
+
+// ---------- Automatic postings ----------
+
+/** Accounts automatic general-ledger postings use. */
+export type PostingAccountKey = 'cash' | 'receivable' | 'inventory' | 'payable' | 'sales_tax' | 'revenue' | 'cogs' | 'expense' | 'fx';
+export type PostingAccounts = Record<PostingAccountKey, string | null>;
+
+export interface PostingSettingsInput {
+  enabled: boolean;
+  /** GL account ids; accounts left out keep their setting. */
+  accounts?: Partial<PostingAccounts>;
+  /** When turning posting on, also post documents issued before (default: leave them out). */
+  includeExisting?: boolean;
+}
+
+export interface PostingStatusDTO {
+  enabled: boolean;
+  accounts: PostingAccounts;
+  canConfigure: boolean;
+  /** Documents waiting to be posted, including failed ones. */
+  pending: number;
+  failed: { recordId: string; object: string; name: string; error: string }[];
 }

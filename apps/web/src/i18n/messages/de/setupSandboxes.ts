@@ -78,11 +78,13 @@ export default {
   deploy: {
     back: 'Sandboxes',
     title: 'Aus {name} bereitstellen',
-    subtitle: 'Wählen Sie die Änderungen aus, die in die Produktion kopiert werden sollen. Bereitstellungen fügen Konfiguration hinzu und aktualisieren sie, löschen aber nie etwas in der Produktion.',
+    subtitle: 'Wählen Sie die Änderungen aus, die in die Produktion kopiert werden sollen, und die Komponenten, die gelöscht werden sollen, weil die Sandbox sie nicht mehr enthält. Gelöscht wird nur, was Sie auswählen.',
     notReady: 'Die Sandbox ist noch nicht bereit. Versuchen Sie es erneut, wenn der Kopiervorgang abgeschlossen ist.',
     showUnchanged: 'Unveränderte anzeigen',
     selectAll: 'Alle Änderungen auswählen',
     select: '{name} auswählen',
+    selectDelete: '{name} zum Löschen auswählen',
+    willDelete: 'Wird gelöscht',
     noChanges: {
       title: 'Nichts bereitzustellen',
       message: 'Die Sandbox hat dieselbe Konfiguration wie die Produktion.',
@@ -95,6 +97,7 @@ export default {
     },
     types: {
       object: 'Objekt',
+      field: 'Feld',
       layout: 'Seitenlayout',
       translation: 'Übersetzungen',
       app: 'App',
@@ -127,10 +130,9 @@ export default {
     submit: 'In Produktion bereitstellen',
     confirm: {
       title: 'In Produktion bereitstellen?',
-      message: {
-        one: '{count} Komponente wird in die Produktion kopiert und gilt sofort für alle. Bereitstellungen können nicht rückgängig gemacht werden, Sie können aber erneut bereitstellen.',
-        other: '{count} Komponenten werden in die Produktion kopiert und gelten sofort für alle. Bereitstellungen können nicht rückgängig gemacht werden, Sie können aber erneut bereitstellen.',
-      },
+      message: { one: '{count} Komponente wird in die Produktion kopiert und gilt sofort für alle.', other: '{count} Komponenten werden in die Produktion kopiert und gelten sofort für alle.' },
+      deletions: { one: '{count} Komponente wird aus der Produktion gelöscht: {names}.', other: '{count} Komponenten werden aus der Produktion gelöscht: {names}.' },
+      undo: 'Sie können die Bereitstellung im Bereitstellungsverlauf rückgängig machen, solange sich keine ihrer Komponenten erneut ändert.',
       confirm: 'Bereitstellen',
     },
     done: { one: '{count} Komponente in Produktion bereitgestellt', other: '{count} Komponenten in Produktion bereitgestellt' },
@@ -149,5 +151,13 @@ export default {
     componentCount: { one: '{count} Komponente', other: '{count} Komponenten' },
     succeeded: 'Bereitgestellt',
     failed: 'Fehlgeschlagen',
+    actions: { delete: 'gelöscht', restore: 'wiederhergestellt' },
+    undo: 'Rückgängig machen',
+    undoDone: 'Bereitstellung rückgängig gemacht',
+    undoneBy: 'Rückgängig gemacht von {name}',
+    undoConfirm: {
+      title: 'Diese Bereitstellung rückgängig machen?',
+      message: 'Hinzugefügtes wird gelöscht, Geändertes und Gelöschtes wird wie zuvor wiederhergestellt. Dies gilt sofort für alle.',
+    },
   },
 } satisfies Translation['setupSandboxes'];

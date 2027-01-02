@@ -1,4 +1,5 @@
-import type { AppNavItem, LayoutSection, ObjectDef, TranslationCategory } from '@titoforce/shared';
+import { type AppNavItem, CURRENCY_DOCUMENTS, CURRENCY_FIELD, type LayoutSection, type ObjectDef, type TranslationCategory } from '@titoforce/shared';
+import { currencyField } from '../platform/currency.ts';
 import { defaultSections } from '../platform/layouts.ts';
 import { standardObjects } from '../seed/objects.ts';
 import { STANDARD_APPS } from '../seed/setup.ts';
@@ -40,6 +41,8 @@ export function objectTexts(def: ObjectDef, sections: LayoutSection[]): Translat
   for (const f of def.fields) {
     add(fieldKey(def.apiName, f.apiName, 'label'), 'field', def.label, f.label);
     add(fieldKey(def.apiName, f.apiName, 'helpText'), 'field', `${def.label} · ${f.label}`, f.helpText);
+    // Currency codes are the same in every language.
+    if (f.apiName === CURRENCY_FIELD && !f.isCustom) continue;
     for (const o of f.options ?? []) add(picklistKey(def.apiName, f.apiName, o.value), 'picklist', `${def.label} · ${f.label}`, o.value);
   }
   const seen = new Set<string>();
@@ -66,12 +69,12 @@ export function appTexts(app: AppTexts): TranslatableText[] {
 let standard: Map<string, string> | null = null;
 
 /**
- * English text of the labels every organization starts with. Built-in translations (the glossaries) cover exactly these
+ * English text of the labels every organization starts with, and of the currency field added with a second currency. Built-in translations (the glossaries) cover exactly these
  * keys and apply only while a label still has its standard text, so renamed labels are never mistranslated.
  */
 export function standardSource(): Map<string, string> {
   standard ??= new Map(
-    [...standardObjects().flatMap((def) => objectTexts(def, defaultSections(def))), ...STANDARD_APPS.flatMap((app) => appTexts(app))].map((t) => [t.key, t.source]),
+    [...standardObjects().flatMap((def) => objectTexts(def.apiName in CURRENCY_DOCUMENTS ? { ...def, fields: [...def.fields, currencyField([])] } : def, defaultSections(def))), ...STANDARD_APPS.flatMap((app) => appTexts(app))].map((t) => [t.key, t.source]),
   );
   return standard;
 }

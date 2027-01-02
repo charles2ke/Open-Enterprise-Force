@@ -51,6 +51,10 @@ export const TABLES = [
   'joined_tables',
   'connectors',
   'jarvis_feeds',
+  'posting_queue',
+  'posting_documents',
+  'posting_records',
+  'currency_rates',
   'schema_migrations',
 ] as const;
 
@@ -630,6 +634,56 @@ const MIGRATIONS: Migration[] = [
         created_at TEXT NOT NULL
       )`,
     ],
+  },
+  {
+    // Automatic postings (see modules/posting.ts): changed documents to post, what was posted for each, and the
+    // journal entries and stock movements written by it. Lead conversions that can be cleaned up after a crash.
+    version: 9,
+    statements: (json) => [
+      `CREATE TABLE posting_queue (
+        record_id TEXT PRIMARY KEY,
+        object_api_name TEXT NOT NULL,
+        token TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        retry_at TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE posting_documents (
+        record_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        object_api_name TEXT NOT NULL,
+        excluded INTEGER NOT NULL DEFAULT 0,
+        state ${json},
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (record_id, kind)
+      )`,
+      `CREATE TABLE posting_records (
+        record_id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL,
+        kind TEXT NOT NULL
+      )`,
+      // Who is converting a lead, when they last showed they are alive, and what they have created so far.
+      'ALTER TABLE lead_conversion_claims ADD COLUMN token TEXT',
+      'ALTER TABLE lead_conversion_claims ADD COLUMN claimed_at TEXT',
+      `ALTER TABLE lead_conversion_claims ADD COLUMN created ${json}`,
+      // Rules for new conversations, and who was given the last one in turn.
+      `ALTER TABLE shared_inboxes ADD COLUMN assignment ${json}`,
+      'ALTER TABLE shared_inboxes ADD COLUMN last_assigned_id TEXT',
+      // Formatted templates; body then has the plain-text version.
+      'ALTER TABLE email_templates ADD COLUMN html TEXT',
+      // Value of one unit in the corporate currency, from a date until the next one (see platform/currency.ts).
+      `CREATE TABLE currency_rates (
+        currency TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        rate DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (currency, start_date)
+      )`,
+    ],
+  },
+  {
+    version: 10,
+    statements: () => ['ALTER TABLE posting_queue ADD COLUMN cancellation_date TEXT'],
   },
 ];
 

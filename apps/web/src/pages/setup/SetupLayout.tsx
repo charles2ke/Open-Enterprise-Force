@@ -2,6 +2,7 @@ import type { OrganizationInfo } from '@titoforce/shared';
 import {
   Bot,
   Cable,
+  Coins,
   Braces,
   Database,
   FileText,
@@ -56,6 +57,7 @@ const GROUPS: { label: MessageKey; items: Section[] }[] = [
     label: 'setup.nav.groups.experience',
     items: [
       { id: 'apps', label: 'setup.nav.apps', icon: LayoutGrid, allowed: admin },
+      { id: 'currencies', label: 'setup.nav.currencies', icon: Coins, allowed: admin },
       { id: 'translations', label: 'setup.nav.translations', icon: Languages, allowed: admin },
     ],
   },

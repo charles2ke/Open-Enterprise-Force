@@ -1,6 +1,14 @@
 import { expect, test } from '@playwright/test';
 import { email, PASSWORD, signIn, snap } from './helpers.ts';
 
+test('explains when currency restrictions make the forecast unavailable', async ({ page }) => {
+  await signIn(page, 'maria');
+  await page.route('**/api/forecast?*', (route) => route.fulfill({ json: { rows: [], totals: null, truncated: false, matchingCount: 1 } }));
+  await page.goto('/forecast');
+  await expect(page.getByRole('status')).toContainText('The forecast is unavailable because an opportunity’s currency is hidden or an exchange rate is missing.');
+  await expect(page.getByRole('heading', { name: 'Sales forecast' })).toBeVisible();
+});
+
 test('signs in through the login form and lands on the Sales home', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/login/);

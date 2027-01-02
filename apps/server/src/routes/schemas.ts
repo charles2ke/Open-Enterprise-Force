@@ -57,17 +57,20 @@ export const operatorCreateOrganization = z.object({
   sampleLogins: z.boolean().optional(),
 });
 export const createSandbox = z.object({ name: z.string().min(1).max(20), type: z.enum(['developer', 'full']) });
-export const deploy = z.object({
-  components: z
-    .array(
-      z.object({
-        type: z.enum(['object', 'layout', 'translation', 'app', 'automation', 'approval_process', 'agent', 'report', 'dashboard', 'joined_table', 'role', 'sharing_rule']),
-        id: z.string().min(1).max(200),
-      }),
-    )
-    .min(1)
-    .max(1000),
-});
+const deployTypes = ['object', 'layout', 'translation', 'app', 'automation', 'approval_process', 'agent', 'report', 'dashboard', 'joined_table', 'role', 'sharing_rule'] as const;
+export const deploy = z
+  .object({
+    components: z
+      .array(z.object({ type: z.enum(deployTypes), id: z.string().min(1).max(200) }))
+      .max(1000)
+      .default([]),
+    /** Components only production has, to delete from it. Fields are named `object.field`. */
+    deletions: z
+      .array(z.object({ type: z.enum([...deployTypes, 'field']), id: z.string().min(1).max(200) }))
+      .max(1000)
+      .default([]),
+  })
+  .refine((v) => v.components.length + v.deletions.length > 0, 'Select at least one component');
 export const changePassword = z.object({ current: z.string().min(1).max(200), next: z.string().min(8).max(200) });
 
 export const listView = z.object({
@@ -322,6 +325,17 @@ export const dashboard = z.object({
   widgets: z.array(z.object({ reportId: id, title: z.string().max(120).optional(), size: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional() })).max(24),
 });
 
+export const postingSettings = z.object({
+  enabled: z.boolean(),
+  accounts: z.partialRecord(z.enum(['cash', 'receivable', 'inventory', 'payable', 'sales_tax', 'revenue', 'cogs', 'expense', 'fx']), id.nullable()).optional(),
+  includeExisting: z.boolean().optional(),
+});
+const currencyCode = z.string().regex(/^[A-Z]{3}$/);
+const exchangeRate = z.number().positive().max(1_000_000_000);
+export const currencies = z.object({ corporate: currencyCode.optional(), add: z.array(z.object({ currency: currencyCode, rate: exchangeRate })).max(50).optional() });
+export const currencyRate = z.object({ currency: currencyCode, startDate: z.iso.date(), rate: exchangeRate });
+export const currencyRateKey = currencyRate.omit({ rate: true });
+
 export const convertLead = z.object({ createOpportunity: z.boolean().optional(), opportunityName: z.string().max(255).optional(), accountId: id.optional() });
 export const importCsv = z.object({ csv: z.string().min(1).max(5_000_000) });
 export const markRead = z.object({ ids: z.array(id).max(500).optional() });
@@ -342,6 +356,7 @@ export const sendEmail = z.object({
   cc: z.array(emailAddress).max(50).optional(),
   subject: shortText,
   body: z.string().max(100_000),
+  html: z.string().max(2_000_000).nullish(),
   accountId: id.nullish(),
   inReplyTo: id.nullish(),
   files: z.array(uploadFile).max(10).optional(),
@@ -357,6 +372,7 @@ export const emailTemplate = z.object({
   object: z.string().max(64).nullish(),
   subject: z.string().max(1000),
   body: z.string().max(200_000),
+  html: z.string().max(2_000_000).nullish(),
   shared: z.boolean().optional(),
 });
 
@@ -369,6 +385,13 @@ const sharedInboxFields = {
   ownerId: id,
   unmatched: z.enum(['lead', 'case']),
   memberIds: z.array(id).max(200),
+  assignment: z
+    .object({
+      rules: z.array(z.object({ sender: z.string().max(254), keyword: z.string().max(200), assigneeId: id.nullable() })).max(50),
+      fallback: z.enum(['none', 'round_robin']),
+      includeOwner: z.boolean(),
+    })
+    .optional(),
 };
 export const sharedInbox = z.object(sharedInboxFields);
 export const createSharedInbox = z.object({ ...sharedInboxFields, accountId: id });
@@ -385,6 +408,7 @@ export const conversationUpdate = z.object({ status: z.enum(['open', 'done']).op
 
 export const inboxReply = z.object({
   body: z.string().max(100_000),
+  html: z.string().max(2_000_000).nullish(),
   cc: z.array(emailAddress).max(50).optional(),
   attachmentIds: z.array(id).max(10).optional(),
   track: z.boolean().optional(),

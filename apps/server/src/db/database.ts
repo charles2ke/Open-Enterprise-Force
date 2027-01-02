@@ -219,11 +219,13 @@ class PgTx extends PgExecutor implements Db {
 export class PostgresDb extends PgExecutor implements Db {
   readonly dialect = 'postgres' as const;
   private pool: pg.Pool;
+  private connectionString: string;
 
   constructor(connectionString: string, poolSize = 10) {
     const pool = new pg.Pool({ connectionString, max: poolSize });
     super(pool);
     this.pool = pool;
+    this.connectionString = connectionString;
   }
 
   async transaction<T>(fn: (tx: Db) => Promise<T>, opts: TransactionOptions = {}): Promise<T> {
@@ -239,6 +241,11 @@ export class PostgresDb extends PgExecutor implements Db {
     } finally {
       client.release();
     }
+  }
+
+  /** A connection outside the pool, not connected yet (for LISTEN and session locks). */
+  dedicatedClient(): pg.Client {
+    return new pg.Client({ connectionString: this.connectionString, keepAlive: true });
   }
 
   async close(): Promise<void> {

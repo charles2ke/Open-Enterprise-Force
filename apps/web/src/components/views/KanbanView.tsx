@@ -6,7 +6,7 @@ import { Link } from 'react-router';
 import { api, errorMessage } from '../../api.ts';
 import { inSentence, t } from '../../i18n/index.ts';
 import { hex } from '../../lib/colors.ts';
-import { fieldDef, formatCompact, valueOf } from '../../lib/format.ts';
+import { fieldDef, formatCompact, recordCurrency, valueOf } from '../../lib/format.ts';
 import { invalidateRecordData, usePermissions } from '../../lib/hooks.ts';
 import { useToast } from '../feedback.tsx';
 import { FieldValue, UserChip } from '../FieldValue.tsx';
@@ -113,7 +113,7 @@ function Card({
             <div key={f.apiName} className="flex min-w-0 items-center gap-2">
               <dt className="sr-only">{f.label}</dt>
               <dd className="min-w-0 truncate text-slate-600" title={f.label}>
-                <FieldValue field={f} value={valueOf(record, f.apiName)} refs={refs} />
+                <FieldValue field={f} value={valueOf(record, f.apiName)} refs={refs} currency={recordCurrency(record.object, record)} />
               </dd>
             </div>
           ))}
@@ -210,7 +210,7 @@ export function KanbanView({ def, base, groupBy, columns: listCols }: { def: Obj
       <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4" role="list" aria-label={t('views.kanban.boardLabel', { plural: def.pluralLabel, field: field.label })}>
         {columns.map((col) => {
           const items = byLane.get(col.key) ?? [];
-          const sum = sumField ? items.reduce((acc, r) => acc + (typeof r.fields[sumField.apiName] === 'number' ? (r.fields[sumField.apiName] as number) : 0), 0) : 0;
+          const sum = sumField ? items.reduce((acc, r) => acc + (typeof r.fields[sumField.apiName] === 'number' ? (r.fields[sumField.apiName] as number) * (r.currency?.rate ?? 1) : 0), 0) : 0;
           return (
             <section
               key={col.key}
@@ -233,7 +233,7 @@ export function KanbanView({ def, base, groupBy, columns: listCols }: { def: Obj
                 <span className="size-2.5 shrink-0 rounded-full" style={{ background: hex(col.color) }} aria-hidden />
                 <h3 className="min-w-0 truncate text-sm font-semibold text-slate-800">{col.label}</h3>
                 <span className="rounded-full bg-white px-1.5 text-xs font-medium text-slate-500 tabular-nums">{items.length}</span>
-                {sumField && sum !== 0 && <span className="ml-auto text-xs font-medium text-slate-500 tabular-nums">{formatCompact(sum, 'currency')}</span>}
+                {sumField && sum !== 0 && items.every((r) => recordCurrency(r.object, r)) && <span className="ml-auto text-xs font-medium text-slate-500 tabular-nums">{formatCompact(sum, 'currency')}</span>}
               </header>
               <div className="flex min-h-24 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3">
                 {items.map((r) => (

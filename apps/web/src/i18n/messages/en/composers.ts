@@ -151,4 +151,25 @@ export default {
     /** {error} is the explanation from the server (in English). */
     calendarError: 'Meeting saved, but your calendar did not accept it: {error}',
   },
+
+  /** Formatting of emails and templates. */
+  format: {
+    /** Switch: write the message with formatting, links and images instead of plain text. */
+    toggle: 'Formatting',
+    /** Accessible name of the row of formatting buttons. */
+    toolbar: 'Formatting tools',
+    bold: 'Bold',
+    italic: 'Italic',
+    underline: 'Underline',
+    heading: 'Heading',
+    bullets: 'Bulleted list',
+    numbers: 'Numbered list',
+    link: 'Link',
+    linkAddress: 'Address of the link',
+    addLink: 'Add link',
+    removeLink: 'Remove link',
+    image: 'Insert image',
+    /** {limit} is a file size, e.g. "1 MB". */
+    imageInvalid: 'Choose a PNG, JPEG, GIF or WebP image of at most {limit}',
+  },
 };

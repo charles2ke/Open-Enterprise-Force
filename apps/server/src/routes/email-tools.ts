@@ -3,7 +3,7 @@ import { TRACKING_PIXEL } from '../integrations/tracking.ts';
 import { assertSetup } from '../platform/principal.ts';
 import type { Services } from '../services.ts';
 import { RateLimiter } from '../util.ts';
-import { params, parse, principalOf, query } from './http.ts';
+import { HTML_LIMIT, params, parse, principalOf, query } from './http.ts';
 import * as schemas from './schemas.ts';
 
 /** Email templates, and open and click tracking of sent emails. */
@@ -15,13 +15,17 @@ export function emailToolRoutes(app: FastifyInstance, s: Services): void {
 
   app.get('/api/email-templates', reads, async (req) => s.integrations.templates.list(principalOf(req), query(req).object?.trim() || null));
 
-  app.post('/api/email-templates', changes, async (req, reply) => {
+  app.post('/api/email-templates', { ...changes, bodyLimit: HTML_LIMIT }, async (req, reply) => {
     const template = await s.integrations.templates.create(principalOf(req), parse(schemas.emailTemplate, req.body));
     reply.code(201);
     return template;
   });
 
-  app.put('/api/email-templates/:id', changes, async (req) => s.integrations.templates.update(principalOf(req), params(req).id!, parse(schemas.emailTemplate, req.body)));
+  app.put(
+    '/api/email-templates/:id',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, bodyLimit: HTML_LIMIT },
+    async (req) => s.integrations.templates.update(principalOf(req), params(req).id!, parse(schemas.emailTemplate, req.body)),
+  );
 
   app.delete('/api/email-templates/:id', changes, async (req) => {
     await s.integrations.templates.delete(principalOf(req), params(req).id!);

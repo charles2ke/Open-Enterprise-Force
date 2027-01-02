@@ -83,12 +83,13 @@ export default {
   deploy: {
     back: 'Sandbox',
     title: 'Déployer depuis {name}',
-    subtitle:
-      'Choisissez les modifications à copier en production. Les déploiements ajoutent et mettent à jour la configuration ; ils ne suppriment jamais rien en production.',
+    subtitle: 'Choisissez les modifications à copier en production, ainsi que les composants à supprimer parce que la sandbox ne les contient plus. Rien n’est supprimé sans que vous l’ayez sélectionné.',
     notReady: 'La sandbox n’est pas encore prête. Réessayez une fois la copie terminée.',
     showUnchanged: 'Afficher les composants inchangés',
     selectAll: 'Sélectionner toutes les modifications',
     select: 'Sélectionner {name}',
+    selectDelete: 'Sélectionner {name} pour suppression',
+    willDelete: 'Sera supprimé',
     noChanges: {
       title: 'Rien à déployer',
       message: 'La sandbox a la même configuration que la production.',
@@ -101,6 +102,7 @@ export default {
     },
     types: {
       object: 'Objet',
+      field: 'Champ',
       layout: 'Présentation de page',
       translation: 'Traductions',
       app: 'Application',
@@ -133,11 +135,9 @@ export default {
     submit: 'Déployer en production',
     confirm: {
       title: 'Déployer en production ?',
-      message: {
-        one: '{count} composant sera copié en production et prendra effet immédiatement pour tous les utilisateurs. Un déploiement ne peut pas être annulé, mais vous pouvez déployer à nouveau.',
-        other:
-          '{count} composants seront copiés en production et prendront effet immédiatement pour tous les utilisateurs. Un déploiement ne peut pas être annulé, mais vous pouvez déployer à nouveau.',
-      },
+      message: { one: '{count} composant sera copié en production et prendra effet immédiatement pour tous les utilisateurs.', other: '{count} composants seront copiés en production et prendront effet immédiatement pour tous les utilisateurs.' },
+      deletions: { one: '{count} composant sera supprimé de la production : {names}.', other: '{count} composants seront supprimés de la production : {names}.' },
+      undo: 'Vous pouvez annuler le déploiement depuis l’historique tant qu’aucun de ses composants n’a été modifié à nouveau.',
       confirm: 'Déployer',
     },
     done: { one: '{count} composant déployé en production', other: '{count} composants déployés en production' },
@@ -156,5 +156,13 @@ export default {
     componentCount: { one: '{count} composant', other: '{count} composants' },
     succeeded: 'Déployé',
     failed: 'Échec',
+    actions: { delete: 'supprimé', restore: 'rétabli' },
+    undo: 'Annuler le déploiement',
+    undoDone: 'Déploiement annulé',
+    undoneBy: 'Annulé par {name}',
+    undoConfirm: {
+      title: 'Annuler ce déploiement ?',
+      message: 'Ce qu’il a ajouté est supprimé ; ce qu’il a modifié ou supprimé est rétabli tel qu’avant. L’effet est immédiat pour tous les utilisateurs.',
+    },
   },
 } satisfies Translation['setupSandboxes'];

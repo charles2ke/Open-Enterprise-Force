@@ -270,9 +270,13 @@ export class AgentService {
   // ---------- running ----------
 
   /** Interrupted runs cannot resume after a restart; mark them failed. */
-  async recoverInterrupted(): Promise<void> {
-    await this.db.run(`UPDATE agent_runs SET status = 'failed', error = ?, finished_at = ? WHERE status = 'running'`, ['Interrupted by a server restart', nowIso()]);
-    await this.db.run(`UPDATE agent_actions SET status = 'failed', result = ? WHERE status = 'executing'`, [JSON.stringify({ error: 'Interrupted by a server restart' })]);
+  /** Fails runs and actions left running by a server that stopped; `before`: only those started before this time. */
+  async recoverInterrupted(before = nowIso()): Promise<void> {
+    await this.db.run(`UPDATE agent_runs SET status = 'failed', error = ?, finished_at = ? WHERE status = 'running' AND created_at <= ?`, ['Interrupted by a server restart', nowIso(), before]);
+    await this.db.run(`UPDATE agent_actions SET status = 'failed', result = ? WHERE status = 'executing' AND COALESCE(decided_at, requested_at) <= ?`, [
+      JSON.stringify({ error: 'Interrupted by a server restart' }),
+      before,
+    ]);
   }
 
   async startChat(
@@ -360,6 +364,7 @@ export class AgentService {
     const users = (await this.deps.users.listUsers(false)).filter((u) => u.active);
     const gen = plan(input, {
       metadata: metadataFor(this.deps.metadata, state.principal),
+      currencies: this.deps.metadata.currencies,
       permissions: state.principal.permissions,
       agent: state.agent,
       tools: new Set(this.allowedTools(state.agent).map((t) => t.name)),

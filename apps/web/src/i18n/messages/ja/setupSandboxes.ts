@@ -79,11 +79,13 @@ export default {
   deploy: {
     back: 'Sandbox',
     title: 'Sandbox「{name}」からリリース',
-    subtitle: '本番組織にコピーする変更を選択してください。リリースでは設定の追加と更新のみが行われ、本番組織の内容が削除されることはありません。',
+    subtitle: '本番組織にコピーする変更と、Sandbox からなくなったため削除するコンポーネントを選択してください。選択したもの以外が削除されることはありません。',
     notReady: 'Sandbox の準備がまだできていません。コピーが完了してから、もう一度お試しください。',
     showUnchanged: '変更のないコンポーネントを表示',
     selectAll: 'すべての変更を選択',
     select: '{name}を選択',
+    selectDelete: '{name} を削除対象として選択',
+    willDelete: '削除されます',
     noChanges: {
       title: 'リリースする変更はありません',
       message: 'Sandbox の設定は本番組織と同じです。',
@@ -96,6 +98,7 @@ export default {
     },
     types: {
       object: 'オブジェクト',
+      field: '項目',
       layout: 'ページレイアウト',
       translation: '翻訳',
       app: 'アプリ',
@@ -128,10 +131,9 @@ export default {
     submit: '本番組織にリリース',
     confirm: {
       title: '本番組織にリリースしますか？',
-      message: {
-        other:
-          '{count} 個のコンポーネントが本番組織にコピーされ、すべてのユーザーに即座に反映されます。リリースは元に戻せませんが、再度リリースすることはできます。',
-      },
+      message: { other: '{count} 個のコンポーネントが本番組織にコピーされ、すぐに全員に反映されます。' },
+      deletions: { other: '{count} 個のコンポーネントが本番組織から削除されます: {names}。' },
+      undo: 'リリースしたコンポーネントが再び変更されるまでは、リリース履歴から元に戻すことができます。',
       confirm: 'リリース',
     },
     done: { other: '{count} 個のコンポーネントを本番組織にリリースしました' },
@@ -150,5 +152,13 @@ export default {
     componentCount: { other: '{count} 個のコンポーネント' },
     succeeded: 'リリース済み',
     failed: '失敗',
+    actions: { delete: '削除', restore: '復元' },
+    undo: '元に戻す',
+    undoDone: 'リリースを元に戻しました',
+    undoneBy: '{name} が元に戻しました',
+    undoConfirm: {
+      title: 'このリリースを元に戻しますか？',
+      message: '追加されたものは削除され、変更または削除されたものはリリース前の状態に戻ります。すぐに全員に反映されます。',
+    },
   },
 } satisfies Translation['setupSandboxes'];

@@ -2,6 +2,7 @@ import type { AppNavItem, AppPage, AutomationAction, FilterGroup, FilterRule, Li
 import type { AgentInput } from '../ai/runtime.ts';
 import type { ReportInput } from '../analytics/reports.ts';
 import type { AutomationInput } from '../automation/engine.ts';
+import { SEEDED_CURRENCY_AUTOMATIONS } from '../automation/seeded-currency-automations.ts';
 import type { Principal } from '../platform/principal.ts';
 import type { ListViewInput } from '../platform/views.ts';
 import type { Services } from '../services.ts';
@@ -253,15 +254,7 @@ function automations(processes: SeededProcesses): AutomationInput[] {
       ],
       active: true,
     },
-    {
-      name: 'Celebrate won deals',
-      description: 'Notifies sales managers when an opportunity is closed won.',
-      object: 'opportunity',
-      trigger: { type: 'saved', watchFields: ['stage'] },
-      conditions: all({ field: 'stage', op: 'eq', value: 'Closed Won' }),
-      actions: [notify('role:sales_manager', '🎉 Deal won: {{record.name}}', "{{owner.name}} closed {{record.name}} for {{CONCAT('$', TEXT(ROUND(BLANKVALUE(record.amount, 0), 0)))}}.")],
-      active: true,
-    },
+    SEEDED_CURRENCY_AUTOMATIONS.celebrateWonDeals,
     {
       name: 'Qualify new leads with AI',
       description: 'Runs the Lead Qualifier agent on every new lead.',
@@ -377,8 +370,6 @@ function automations(processes: SeededProcesses): AutomationInput[] {
   ];
 }
 
-const money = (expr: string) => `{{CONCAT('$', TEXT(ROUND(BLANKVALUE(${expr}, 0), 2)))}}`;
-
 function operationsAutomations(): AutomationInput[] {
   const notify = (to: string, title: string, body?: string): AutomationAction => ({ type: 'notify', to, title, body });
   return [
@@ -398,15 +389,7 @@ function operationsAutomations(): AutomationInput[] {
     },
     paymentAutomation('invoice'),
     paymentAutomation('vendor_bill'),
-    {
-      name: 'Invoice paid',
-      description: 'Tells the invoice owner when an invoice is paid in full.',
-      object: 'invoice',
-      trigger: { type: 'updated', watchFields: ['status'] },
-      conditions: all({ field: 'status', op: 'eq', value: 'Paid' }),
-      actions: [notify('owner', '💰 Invoice paid: {{record.name}}', `{{related.account.name}} paid ${money('record.total')}.`)],
-      active: true,
-    },
+    SEEDED_CURRENCY_AUTOMATIONS.invoicePaid,
     {
       name: 'Receive goods into stock',
       description: 'Adds a receipt stock movement for every goods receipt and updates the purchase order to Partially Received or Received.',
@@ -484,24 +467,8 @@ function operationsAutomations(): AutomationInput[] {
       ],
       active: true,
     },
-    {
-      name: 'Order shipped',
-      description: 'Tells the sales order owner when the order ships.',
-      object: 'sales_order',
-      trigger: { type: 'updated', watchFields: ['status'] },
-      conditions: all({ field: 'status', op: 'eq', value: 'Shipped' }),
-      actions: [notify('owner', '🚚 Order shipped: {{record.name}}', `{{related.account.name}} · ${money('record.total')}`)],
-      active: true,
-    },
-    {
-      name: 'Ready to invoice',
-      description: 'Asks finance to invoice an order once it is delivered.',
-      object: 'sales_order',
-      trigger: { type: 'updated', watchFields: ['status'] },
-      conditions: all({ field: 'status', op: 'eq', value: 'Delivered' }),
-      actions: [notify('role:finance', '🧾 Ready to invoice: {{record.name}}', `{{related.account.name}} received order {{record.name}} (${money('record.total')}).`)],
-      active: true,
-    },
+    SEEDED_CURRENCY_AUTOMATIONS.orderShipped,
+    SEEDED_CURRENCY_AUTOMATIONS.readyToInvoice,
   ];
 }
 

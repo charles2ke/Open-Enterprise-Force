@@ -3,6 +3,7 @@ import type { EmailTracking } from '@titoforce/shared';
 import type { IntegrationsConfig } from '../config.ts';
 import type { Db } from '../db/database.ts';
 import { chunk, nowIso, placeholders } from '../util.ts';
+import { emailDocument, escapeHtml, mapLinks } from './html-email.ts';
 import { emailTrackingEnabled, setEmailTracking } from './org-settings.ts';
 
 /** Links tracked per email; later ones (and very long URLs) are linked directly. */
@@ -70,9 +71,6 @@ export function findLinks(text: string): TextLink[] {
   return out;
 }
 
-const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => ESCAPES[c]!);
-
 /** HTML of plain text that keeps its line breaks and runs of spaces. */
 function textHtml(text: string, atLineStart: boolean): string {
   return text
@@ -100,32 +98,34 @@ export interface PreparedTracking {
   html: string;
 }
 
-/** Tokens and the HTML version of a plain-text email whose opens and clicks are counted. */
-export function trackEmail(text: string, publicUrl: string): PreparedTracking {
+/** Tokens and the HTML version of an email whose opens and clicks are counted: its formatted message, else its text as HTML. */
+export function trackEmail(text: string, publicUrl: string, formatted?: string | null): PreparedTracking {
   const token = trackingToken();
   const links: TrackedLink[] = [];
+  const redirect = (url: string, href: string): string => {
+    if (links.length >= MAX_LINKS || url.length > MAX_URL) return href;
+    const id = trackingToken();
+    links.push({ id, position: links.length, url });
+    return `${publicUrl}/api/t/c/${id}`;
+  };
+  const pixel = `<img src="${escapeHtml(`${publicUrl}/api/t/o/${token}`)}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0">\n`;
+  if (formatted) {
+    const content = mapLinks(formatted, (href) => {
+      const url = safeUrl(href);
+      return url ? redirect(url, href) : href;
+    });
+    return { token, links, html: emailDocument(content, pixel) };
+  }
   const lineStart = (i: number) => i === 0 || text[i - 1] === '\n';
   let html = '';
   let last = 0;
   for (const link of findLinks(text)) {
-    let href = safeUrl(link.url)!;
-    if (links.length < MAX_LINKS && link.url.length <= MAX_URL) {
-      const id = trackingToken();
-      links.push({ id, position: links.length, url: link.url });
-      href = `${publicUrl}/api/t/c/${id}`;
-    }
+    const href = redirect(link.url, safeUrl(link.url)!);
     html += `${textHtml(text.slice(last, link.start), lineStart(last))}<a href="${escapeHtml(href)}">${escapeHtml(link.url)}</a>`;
     last = link.end;
   }
   html += textHtml(text.slice(last), lineStart(last));
-  const pixel = `<img src="${escapeHtml(`${publicUrl}/api/t/o/${token}`)}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0">`;
-  return {
-    token,
-    links,
-    html:
-      '<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>\n' +
-      `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.4">${html}</div>\n${pixel}\n</body></html>\n`,
-  };
+  return { token, links, html: emailDocument(html, pixel) };
 }
 
 export interface LinkTarget {
@@ -149,8 +149,8 @@ export class EmailTracker {
   }
 
   /** Tracking of an email about to be sent, or null when the organization does not track email. */
-  async prepare(text: string): Promise<PreparedTracking | null> {
-    return (await emailTrackingEnabled(this.db)) ? trackEmail(text, this.cfg.publicUrl) : null;
+  async prepare(text: string, formatted?: string | null): Promise<PreparedTracking | null> {
+    return (await emailTrackingEnabled(this.db)) ? trackEmail(text, this.cfg.publicUrl, formatted) : null;
   }
 
   /** Turns tracking of emails sent from now on on or off for the organization. */

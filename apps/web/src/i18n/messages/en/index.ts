@@ -48,6 +48,7 @@ import setupGraphql from './setupGraphql.ts';
 import inbox from './inbox.ts';
 import operator from './operator.ts';
 import connectors from './connectors.ts';
+import setupCurrencies from './setupCurrencies.ts';
 
 /** English source catalog: one namespace per UI area. */
 export default {
@@ -101,4 +102,5 @@ export default {
   inbox,
   operator,
   connectors,
+  setupCurrencies,
 };

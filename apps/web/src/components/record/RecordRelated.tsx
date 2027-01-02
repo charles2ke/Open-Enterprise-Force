@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api.ts';
 import { inSentence, t } from '../../i18n/index.ts';
-import { fieldDef, listColumns, valueOf } from '../../lib/format.ts';
+import { fieldDef, listColumns, recordCurrency, valueOf } from '../../lib/format.ts';
 import { useObjects, usePermissions } from '../../lib/hooks.ts';
 import { FieldValue } from '../FieldValue.tsx';
 import { RecordFormModal } from '../RecordForm.tsx';
@@ -76,7 +76,7 @@ function RelatedCard({ list, child, parent, refs }: { list: RelatedList; child: 
                   </td>
                   {cols.map((f) => (
                     <td key={f.apiName} className="max-w-48 truncate px-3 py-2 text-slate-600">
-                      <FieldValue field={f} value={valueOf(r, f.apiName)} refs={refs} />
+                      <FieldValue field={f} value={valueOf(r, f.apiName)} refs={refs} currency={recordCurrency(r.object, r)} />
                     </td>
                   ))}
                 </tr>

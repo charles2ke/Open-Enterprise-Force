@@ -19,6 +19,7 @@ export default {
     sso: 'Authentification unique',
     apps: 'Applications',
     translations: 'Traductions',
+    currencies: 'Devises',
     integrations: 'E-mail, agenda et téléphone',
     emailTemplates: 'Modèles d’e-mails',
     sharedInboxes: 'Boîtes partagées',

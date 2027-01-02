@@ -4,7 +4,7 @@ import { buildServices, type Services } from '../services.ts';
 import { nowIso } from '../util.ts';
 import { type DemoUserKey, type DemoUsers, seedDemoData } from './demo-data.ts';
 import { systemPrincipal } from '../platform/principal.ts';
-import { meetingFields, operationsObjects, PRODUCT_FAMILIES, standardObjects } from './objects.ts';
+import { meetingFields, operationsObjects, postingLinks, PRODUCT_FAMILIES, revenueAccountField, standardObjects } from './objects.ts';
 import { OPERATIONS, OPERATIONS_ROLES, standardRoles } from './security.ts';
 import { installOperationsConfiguration, seedConfiguration } from './setup.ts';
 
@@ -135,9 +135,17 @@ export async function seedIfNeeded(s: Services, log: (msg: string) => void = () 
   } else {
     await s.notifications.notify([users.admin.id], 'Welcome to titoForce', 'Start in Setup to invite users, then customize objects, automations and agents.', '/setup');
   }
+  // Everything so far was written silently: the demo ledger and stock movements already cover the demo documents.
+  await s.db.transaction(async (tx) => {
+    await s.posting.excludeShipped(tx);
+    await tx.run('DELETE FROM posting_queue');
+    await s.posting.apply(tx, { enabled: true });
+  });
+  await setSetting(s, POSTING_INSTALLED, nowIso());
   await setSetting(s, 'demo', demo ? '1' : '0');
   await setSetting(s, OPERATIONS_INSTALLED, nowIso());
   await setSetting(s, SMS_ACTIVITY_TYPE, nowIso());
+  await setSetting(s, QUOTE_SUBTOTAL_CURRENCY_INSTALLED, nowIso());
   await setSetting(s, 'seeded_at', nowIso());
   log(`Database ready${demo ? ' (demo company loaded)' : ''}.`);
   return { seeded: true, demo, generatedAdmin };
@@ -152,10 +160,64 @@ export async function upgradeStandardObjects(s: Services): Promise<void> {
     await addMeetingFields(upgrade);
     await addSmsActivityType(upgrade);
     await installOperations(upgrade);
+    await installPosting(upgrade);
+    await installQuoteSubtotalCurrency(upgrade);
   });
   await s.metadata.load();
   await s.users.refreshFieldRestrictions();
   s.automations.invalidate();
+}
+
+/** Setting stamped once standard quote subtotals are marked as currency roll-ups. */
+const QUOTE_SUBTOTAL_CURRENCY_INSTALLED = 'quote_subtotal_currency_installed';
+
+/** Migrates the standard quote subtotal for organizations that already enabled currencies. */
+async function installQuoteSubtotalCurrency(s: Services): Promise<void> {
+  if (!(await getSetting(s, 'seeded_at')) || (await getSetting(s, QUOTE_SUBTOTAL_CURRENCY_INSTALLED))) return;
+  const quote = s.metadata.get('quote');
+  if (!quote || quote.isCustom) {
+    await setSetting(s, QUOTE_SUBTOTAL_CURRENCY_INSTALLED, nowIso());
+    return;
+  }
+  const subtotal = quote.fields.find((f) => f.apiName === 'subtotal');
+  const rollup = subtotal?.rollup;
+  const legacyStandard = subtotal?.type === 'rollup'
+    && !subtotal.isCustom
+    && subtotal.formulaType == null
+    && rollup?.childObject === 'quote_line_item'
+    && rollup.relationshipField === 'quote'
+    && rollup.fn === 'sum'
+    && rollup.field === 'line_total'
+    && Object.keys(rollup).length === 4;
+  if (subtotal && legacyStandard) {
+    await s.metadata.saveObject({
+      ...quote,
+      fields: quote.fields.map((f) => f === subtotal ? { ...f, formulaType: 'currency' } : f),
+    });
+  }
+  await setSetting(s, QUOTE_SUBTOTAL_CURRENCY_INSTALLED, nowIso());
+}
+
+/** Setting stamped once automatic stock and ledger postings are available. */
+const POSTING_INSTALLED = 'posting_installed';
+
+/**
+ * Shipments deduct stock from now on, except those shipped before. Posting to the general ledger stays off until an
+ * administrator turns it on, because entries for the organization's documents were made by hand so far.
+ */
+async function installPosting(s: Services): Promise<void> {
+  if (!(await getSetting(s, 'seeded_at')) || (await getSetting(s, POSTING_INSTALLED))) return;
+  const add = async (object: string, fields: ReturnType<typeof postingLinks>) => {
+    const def = s.metadata.get(object);
+    if (!def || def.isCustom) return;
+    const missing = fields.filter((f) => !def.fields.some((x) => x.apiName === f.apiName) && s.metadata.get(f.referenceTo!));
+    if (missing.length) await s.metadata.saveObject({ ...def, fields: [...def.fields, ...missing.map((f, i) => ({ ...f, isCustom: false, sortOrder: def.fields.length + i }))] });
+  };
+  await add('journal_entry', postingLinks());
+  await add('product', [revenueAccountField()]);
+  await s.posting.excludeShipped(s.db);
+  await s.db.run('DELETE FROM posting_queue');
+  await setSetting(s, POSTING_INSTALLED, nowIso());
 }
 
 async function addMeetingFields(s: Services): Promise<void> {

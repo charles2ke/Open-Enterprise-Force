@@ -81,12 +81,13 @@ export default {
   deploy: {
     back: 'Sandboxes',
     title: 'Implementar desde {name}',
-    subtitle:
-      'Elija los cambios que desea copiar en producción. Las implementaciones añaden y actualizan la configuración, pero nunca eliminan nada en producción.',
+    subtitle: 'Elija los cambios que desea copiar en producción y los componentes que desea eliminar porque el sandbox ya no los tiene. Solo se elimina lo que seleccione.',
     notReady: 'El sandbox aún no está listo. Vuelva a intentarlo cuando termine de copiarse.',
     showUnchanged: 'Mostrar componentes sin cambios',
     selectAll: 'Seleccionar todos los cambios',
     select: 'Seleccionar {name}',
+    selectDelete: 'Seleccionar {name} para eliminar',
+    willDelete: 'Se eliminará',
     noChanges: {
       title: 'No hay nada que implementar',
       message: 'El sandbox tiene la misma configuración que producción.',
@@ -99,6 +100,7 @@ export default {
     },
     types: {
       object: 'Objeto',
+      field: 'Campo',
       layout: 'Formato de página',
       translation: 'Traducciones',
       app: 'Aplicación',
@@ -131,12 +133,9 @@ export default {
     submit: 'Implementar en producción',
     confirm: {
       title: '¿Implementar en producción?',
-      message: {
-        one:
-          'Se copiará {count} componente en producción y se aplicará a todos los usuarios de inmediato. Las implementaciones no se pueden deshacer, pero puede volver a implementar.',
-        other:
-          'Se copiarán {count} componentes en producción y se aplicarán a todos los usuarios de inmediato. Las implementaciones no se pueden deshacer, pero puede volver a implementar.',
-      },
+      message: { one: 'Se copiará {count} componente en producción y surtirá efecto para todos de inmediato.', other: 'Se copiarán {count} componentes en producción y surtirán efecto para todos de inmediato.' },
+      deletions: { one: 'Se eliminará {count} componente de producción: {names}.', other: 'Se eliminarán {count} componentes de producción: {names}.' },
+      undo: 'Puede deshacer la implementación desde el historial mientras ninguno de sus componentes vuelva a cambiar.',
       confirm: 'Implementar',
     },
     done: { one: 'Se ha implementado {count} componente en producción', other: 'Se han implementado {count} componentes en producción' },
@@ -155,5 +154,13 @@ export default {
     componentCount: { one: '{count} componente', other: '{count} componentes' },
     succeeded: 'Implementada',
     failed: 'Fallida',
+    actions: { delete: 'eliminado', restore: 'restaurado' },
+    undo: 'Deshacer',
+    undoDone: 'Implementación deshecha',
+    undoneBy: 'Deshecha por {name}',
+    undoConfirm: {
+      title: '¿Deshacer esta implementación?',
+      message: 'Lo que añadió se elimina, y lo que modificó o eliminó se restaura como estaba antes. Surte efecto para todos de inmediato.',
+    },
   },
 } satisfies Translation['setupSandboxes'];

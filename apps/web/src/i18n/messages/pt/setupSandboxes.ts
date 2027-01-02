@@ -79,12 +79,13 @@ export default {
   deploy: {
     back: 'Sandboxes',
     title: 'Implantar a partir de {name}',
-    subtitle:
-      'Escolha as alterações que serão copiadas para a produção. As implantações adicionam e atualizam a configuração; elas nunca excluem nada na produção.',
+    subtitle: 'Escolha as alterações que serão copiadas para a produção e os componentes que serão excluídos porque o sandbox não os tem mais. Só é excluído o que você selecionar.',
     notReady: 'O sandbox ainda não está pronto. Tente novamente quando a cópia terminar.',
     showUnchanged: 'Mostrar inalterados',
     selectAll: 'Selecionar todas as alterações',
     select: 'Selecionar {name}',
+    selectDelete: 'Selecionar {name} para exclusão',
+    willDelete: 'Será excluído',
     noChanges: {
       title: 'Nada para implantar',
       message: 'O sandbox tem a mesma configuração que a produção.',
@@ -97,6 +98,7 @@ export default {
     },
     types: {
       object: 'Objeto',
+      field: 'Campo',
       layout: 'Layout de página',
       translation: 'Traduções',
       app: 'Aplicativo',
@@ -129,11 +131,9 @@ export default {
     submit: 'Implantar na produção',
     confirm: {
       title: 'Implantar na produção?',
-      message: {
-        one: '{count} componente será copiado para a produção e entrará em vigor para todos imediatamente. Não é possível desfazer implantações, mas você pode implantar novamente.',
-        other:
-          '{count} componentes serão copiados para a produção e entrarão em vigor para todos imediatamente. Não é possível desfazer implantações, mas você pode implantar novamente.',
-      },
+      message: { one: '{count} componente será copiado para a produção e entrará em vigor para todos imediatamente.', other: '{count} componentes serão copiados para a produção e entrarão em vigor para todos imediatamente.' },
+      deletions: { one: '{count} componente será excluído da produção: {names}.', other: '{count} componentes serão excluídos da produção: {names}.' },
+      undo: 'Você pode desfazer a implantação no histórico enquanto nenhum dos seus componentes for alterado novamente.',
       confirm: 'Implantar',
     },
     done: { one: '{count} componente implantado na produção', other: '{count} componentes implantados na produção' },
@@ -152,5 +152,13 @@ export default {
     componentCount: { one: '{count} componente', other: '{count} componentes' },
     succeeded: 'Implantada',
     failed: 'Falhou',
+    actions: { delete: 'excluído', restore: 'restaurado' },
+    undo: 'Desfazer',
+    undoDone: 'Implantação desfeita',
+    undoneBy: 'Desfeita por {name}',
+    undoConfirm: {
+      title: 'Desfazer esta implantação?',
+      message: 'O que ela adicionou é excluído, e o que ela alterou ou excluiu volta a ser como antes. Isso entra em vigor para todos imediatamente.',
+    },
   },
 } satisfies Translation['setupSandboxes'];

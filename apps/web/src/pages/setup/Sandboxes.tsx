@@ -227,6 +227,29 @@ function SandboxRow({ sandbox, baseDomain }: { sandbox: SandboxInfo; baseDomain:
 
 function DeploymentHistory() {
   const deployments = useQuery({ queryKey: ['deployments'], queryFn: () => api.get<DeploymentRecord[]>('/api/deployments') });
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const undo = useMutation({
+    mutationFn: (id: string) => api.post<DeploymentRecord>(`/api/deployments/${id}/undo`, {}),
+    onSuccess: async () => {
+      toast.success(t('setupSandboxes.history.undoDone'));
+      await qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+    },
+    onError: (err) => {
+      toast.error(err.message);
+      void qc.invalidateQueries({ queryKey: ['deployments'] });
+    },
+  });
+  const askUndo = async (d: DeploymentRecord) => {
+    const ok = await confirm({
+      title: t('setupSandboxes.history.undoConfirm.title'),
+      message: t('setupSandboxes.history.undoConfirm.message'),
+      confirmLabel: t('setupSandboxes.history.undo'),
+      danger: true,
+    });
+    if (ok) undo.mutate(d.id);
+  };
   return (
     <Card title={t('setupSandboxes.history.title')} bodyClassName="">
       {deployments.isLoading ? (
@@ -264,14 +287,25 @@ function DeploymentHistory() {
                         {d.components.map((c) => (
                           <li key={`${c.type}:${c.id}`}>
                             <span className="text-slate-400">{t(`setupSandboxes.deploy.types.${c.type}`)}:</span> {c.label}
+                            {c.action && c.action !== 'deploy' && <span className="text-slate-400"> ({t(`setupSandboxes.history.actions.${c.action}`)})</span>}
                           </li>
                         ))}
                       </ul>
                     </details>
                   </td>
                   <td className="px-4 py-2.5">
-                    {d.status === 'succeeded' ? <Badge color="green">{t('setupSandboxes.history.succeeded')}</Badge> : <Badge color="red">{t('setupSandboxes.history.failed')}</Badge>}
+                    {d.status === 'succeeded' ? <Badge color="green">{t(d.undoOf ? 'setupSandboxes.history.undoDone' : 'setupSandboxes.history.succeeded')}</Badge> : <Badge color="red">{t('setupSandboxes.history.failed')}</Badge>}
                     {d.error && <p className="mt-1 max-w-sm text-xs text-rose-600">{d.error}</p>}
+                    {d.undoneAt && (
+                      <p className="mt-1 text-xs text-slate-500" title={formatDateTime(d.undoneAt)}>
+                        {t('setupSandboxes.history.undoneBy', { name: d.undoneBy ?? '' })}
+                      </p>
+                    )}
+                    {d.canUndo && (
+                      <Button size="sm" className="ml-2" disabled={undo.isPending} onClick={() => void askUndo(d)}>
+                        {t('setupSandboxes.history.undo')}
+                      </Button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -410,12 +444,14 @@ export function SandboxDeploy() {
 
   const components = compare.data ?? [];
   const deployable = useMemo(() => components.filter((c) => DEPLOYABLE.has(c.status)), [components]);
-  const visible = showUnchanged ? components : deployable;
+  const visible = components.filter((c) => DEPLOYABLE.has(c.status) || c.status === 'production_only' || showUnchanged);
   const chosen = deployable.filter((c) => selected.has(keyOf(c)));
+  const deletions = components.filter((c) => c.status === 'production_only' && selected.has(keyOf(c)));
   const allChosen = deployable.length > 0 && chosen.length === deployable.length;
+  const ref = (c: DeployComponent) => ({ type: c.type, id: c.id });
 
   const deploy = useMutation({
-    mutationFn: () => api.post<DeployResult>(`/api/sandboxes/${id}/deploy`, { components: chosen.map((c) => ({ type: c.type, id: c.id })) }),
+    mutationFn: () => api.post<DeployResult>(`/api/sandboxes/${id}/deploy`, { components: chosen.map(ref), deletions: deletions.map(ref) }),
     onSuccess: async (result) => {
       toast.success(t('setupSandboxes.deploy.done', { count: result.deployment.components.length }));
       qc.setQueryData(['sandboxes', id, 'compare'], result.components);
@@ -437,8 +473,15 @@ export function SandboxDeploy() {
   const submit = async () => {
     const ok = await confirm({
       title: t('setupSandboxes.deploy.confirm.title'),
-      message: t('setupSandboxes.deploy.confirm.message', { count: chosen.length }),
+      message: [
+        chosen.length && t('setupSandboxes.deploy.confirm.message', { count: chosen.length }),
+        deletions.length && t('setupSandboxes.deploy.confirm.deletions', { count: deletions.length, names: deletions.map((c) => c.label).join(', ') }),
+        t('setupSandboxes.deploy.confirm.undo'),
+      ]
+        .filter(Boolean)
+        .join(' '),
       confirmLabel: t('setupSandboxes.deploy.confirm.confirm'),
+      danger: deletions.length > 0,
     });
     if (ok) deploy.mutate();
   };
@@ -478,7 +521,8 @@ export function SandboxDeploy() {
                   ref={(el) => {
                     if (el) el.indeterminate = chosen.length > 0 && !allChosen;
                   }}
-                  onChange={() => setSelected(allChosen ? new Set() : new Set(deployable.map(keyOf)))}
+                  // Deletions are only ever selected one by one.
+                  onChange={() => setSelected(new Set([...deletions, ...(allChosen ? [] : deployable)].map(keyOf)))}
                 />
                 {t('setupSandboxes.deploy.selectAll')}
               </label>
@@ -504,7 +548,8 @@ export function SandboxDeploy() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {visible.map((c) => {
-                      const canDeploy = DEPLOYABLE.has(c.status);
+                      const deletable = c.status === 'production_only';
+                      const canDeploy = DEPLOYABLE.has(c.status) || deletable;
                       const summary = changeSummary(c);
                       return (
                         <tr key={keyOf(c)} className={cx(canDeploy ? 'hover:bg-slate-50/70' : 'text-slate-400')}>
@@ -512,7 +557,7 @@ export function SandboxDeploy() {
                             <input
                               type="checkbox"
                               className="size-4 rounded border-slate-300 text-indigo-600"
-                              aria-label={t('setupSandboxes.deploy.select', { name: c.label })}
+                              aria-label={t(deletable ? 'setupSandboxes.deploy.selectDelete' : 'setupSandboxes.deploy.select', { name: c.label })}
                               disabled={!canDeploy}
                               checked={selected.has(keyOf(c))}
                               onChange={() => toggle(c)}
@@ -523,6 +568,11 @@ export function SandboxDeploy() {
                           <td className="px-4 py-2.5">{c.objectLabel ?? ''}</td>
                           <td className="px-4 py-2.5">
                             <Badge color={CHANGE_COLOR[c.status]}>{t(`setupSandboxes.deploy.statuses.${c.status}`)}</Badge>
+                            {deletable && selected.has(keyOf(c)) && (
+                              <span className="ml-2">
+                                <Badge color="red">{t('setupSandboxes.deploy.willDelete')}</Badge>
+                              </span>
+                            )}
                             {summary && <span className="ml-2 text-xs text-slate-500">{summary}</span>}
                           </td>
                         </tr>
@@ -535,8 +585,8 @@ export function SandboxDeploy() {
           </div>
           <div className="sticky bottom-0 z-20 -mx-6 mt-4 -mb-6 border-t border-slate-200 bg-white/95 px-6 py-3 backdrop-blur">
             <div className="flex items-center justify-end gap-3">
-              <span className="text-sm text-slate-600">{t('setupSandboxes.deploy.selected', { count: chosen.length })}</span>
-              <Button variant="primary" icon={Rocket} disabled={!chosen.length} loading={deploy.isPending} onClick={() => void submit()}>
+              <span className="text-sm text-slate-600">{t('setupSandboxes.deploy.selected', { count: chosen.length + deletions.length })}</span>
+              <Button variant="primary" icon={Rocket} disabled={!chosen.length && !deletions.length} loading={deploy.isPending} onClick={() => void submit()}>
                 {t('setupSandboxes.deploy.submit')}
               </Button>
             </div>

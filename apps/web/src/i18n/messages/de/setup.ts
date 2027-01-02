@@ -19,6 +19,7 @@ export default {
     sso: 'Single Sign-On',
     apps: 'Apps',
     translations: 'Übersetzungen',
+    currencies: 'Währungen',
     integrations: 'E-Mail, Kalender & Telefon',
     emailTemplates: 'E-Mail-Vorlagen',
     sharedInboxes: 'Gemeinsame Posteingänge',

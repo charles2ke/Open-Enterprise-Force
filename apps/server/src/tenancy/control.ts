@@ -81,6 +81,16 @@ const CONTROL_MIGRATIONS: Migration[] = [
       `CREATE INDEX idx_platform_operator_sessions_operator ON platform_operator_sessions (operator_id)`,
     ],
   },
+  {
+    // Undoing deployments: what a deployment changed, and the undo of one as a deployment of its own.
+    version: 3,
+    statements: () => [
+      `ALTER TABLE platform_deployments ADD COLUMN undo_state TEXT`,
+      `ALTER TABLE platform_deployments ADD COLUMN undone_by TEXT`,
+      `ALTER TABLE platform_deployments ADD COLUMN undone_at TEXT`,
+      `ALTER TABLE platform_deployments ADD COLUMN undo_of TEXT`,
+    ],
+  },
 ];
 
 export function migrateControl(db: Db): Promise<void> {
@@ -153,6 +163,10 @@ interface DeploymentRow {
   status: string;
   error: string | null;
   created_at: string;
+  can_undo: number;
+  undone_by: string | null;
+  undone_at: string | null;
+  undo_of: string | null;
 }
 
 export function toDeployment(r: DeploymentRow): DeploymentRecord {
@@ -166,17 +180,35 @@ export function toDeployment(r: DeploymentRow): DeploymentRecord {
     status: r.status as DeploymentRecord['status'],
     error: r.error,
     createdAt: r.created_at,
+    canUndo: !!Number(r.can_undo),
+    undoneBy: r.undone_by,
+    undoneAt: r.undone_at,
+    undoOf: r.undo_of,
   };
 }
 
-export async function insertDeployment(db: Db, d: DeploymentRecord): Promise<void> {
+/** Stores a deployment. `undoState` is kept until it is undone; storing an undo marks the deployment it undid. */
+export async function insertDeployment(db: Db, d: DeploymentRecord, undoState: string | null = null): Promise<void> {
+  if (d.undoOf && d.status === 'succeeded') {
+    await db.run('UPDATE platform_deployments SET undone_by = ?, undone_at = ?, undo_state = NULL WHERE id = ?', [d.deployedBy, d.createdAt, d.undoOf]);
+  }
   await db.run(
-    `INSERT INTO platform_deployments (id, source_id, source_name, target_id, deployed_by, components, status, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [d.id, d.sourceId, d.sourceName, d.targetId, d.deployedBy, JSON.stringify(d.components), d.status, d.error, d.createdAt],
+    `INSERT INTO platform_deployments (id, source_id, source_name, target_id, deployed_by, components, status, error, created_at, undo_state, undo_of)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [d.id, d.sourceId, d.sourceName, d.targetId, d.deployedBy, JSON.stringify(d.components), d.status, d.error, d.createdAt, undoState, d.undoOf],
   );
 }
 
+const DEPLOYMENT_COLUMNS = `id, source_id, source_name, target_id, deployed_by, components, status, error, created_at, undone_by, undone_at, undo_of,
+  CASE WHEN undo_state IS NULL THEN 0 ELSE 1 END AS can_undo`;
+
+/** A deployment with the state needed to undo it (null when it cannot be undone). */
+export async function getDeployment(db: Db, targetId: string, id: string): Promise<{ deployment: DeploymentRecord; undoState: string | null } | null> {
+  const row = await db.get<DeploymentRow & { undo_state: string | null }>(`SELECT ${DEPLOYMENT_COLUMNS}, undo_state FROM platform_deployments WHERE target_id = ? AND id = ?`, [targetId, id]);
+  return row ? { deployment: toDeployment(row), undoState: row.undo_state } : null;
+}
+
 export async function listDeployments(db: Db, targetId: string, limit = 50): Promise<DeploymentRecord[]> {
-  const rows = await db.all<DeploymentRow>('SELECT * FROM platform_deployments WHERE target_id = ? ORDER BY created_at DESC LIMIT ?', [targetId, limit]);
+  const rows = await db.all<DeploymentRow>(`SELECT ${DEPLOYMENT_COLUMNS} FROM platform_deployments WHERE target_id = ? ORDER BY created_at DESC LIMIT ?`, [targetId, limit]);
   return rows.map(toDeployment);
 }

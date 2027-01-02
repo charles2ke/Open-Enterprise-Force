@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Braces, Plus, Trash, X } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 import { api, qs } from '../api.ts';
 import { t, tx } from '../i18n/index.ts';
-import { isEditable } from '../lib/format.ts';
+import { isEditable, recordCurrency } from '../lib/format.ts';
 import { useAgents, useObjects, usePermissions } from '../lib/hooks.ts';
 import { connectorKindLabel, useAvailableConnectors } from '../lib/integrations.ts';
 import { FieldInput, UserSelect } from './FieldInput.tsx';
@@ -175,6 +175,7 @@ function useRecordName(referenceTo: string | null | undefined, id: unknown): str
 }
 
 function FieldValueRow({
+  object,
   fields,
   used,
   apiName,
@@ -183,6 +184,7 @@ function FieldValueRow({
   onValue,
   onRemove,
 }: {
+  object: string;
   fields: FieldDef[];
   used: Set<string>;
   apiName: string;
@@ -237,7 +239,7 @@ function FieldValueRow({
             onChange={(e) => onValue(e.target.value)}
           />
         ) : (
-          <FieldInput id={valueId} field={f} value={value} refLabel={refName} onChange={onValue} />
+          <FieldInput id={valueId} field={f} value={value} currency={recordCurrency(object)} refLabel={refName} onChange={onValue} />
         )}
       </div>
       {f && !textual && (
@@ -281,6 +283,7 @@ function FieldValues({ target, values, onChange }: { target: ObjectDef | undefin
       {entries.map(([k, v], i) => (
         <FieldValueRow
           key={rows.keys[i]}
+          object={target.apiName}
           fields={fields}
           used={used}
           apiName={k}

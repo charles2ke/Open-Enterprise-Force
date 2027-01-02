@@ -30,7 +30,7 @@ export function useCompleteSignIn(): (result: SignInResult, next: string) => voi
     rememberOrganization({ slug: org.slug, name: org.name, kind: org.kind });
     if (result.token) storeDeviceToken(org.slug, result.token);
     qc.clear();
-    qc.setQueryData<SessionInfo>(['session'], { user: result.user, permissions: result.permissions, organization: org });
+    qc.setQueryData<SessionInfo>(['session'], { user: result.user, permissions: result.permissions, organization: org, currency: result.currency });
     if (isLocale(result.user.locale) && result.user.locale !== getLocale()) void setLocale(result.user.locale);
     navigate(next, { replace: true });
   };

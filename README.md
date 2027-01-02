@@ -393,7 +393,11 @@ All screenshots show the demo company. Select one to see it full size, or step t
     history. Refreshing a sandbox copies production again.
   - **Deploy** compares a sandbox with production component by component: objects and fields, page layouts,
     translations, apps, automations, approval processes, agents, reports, dashboards, joined tables, roles (with their field
-    permissions) and sharing rules. You choose what to copy to production, and every deployment is recorded.
+    permissions) and sharing rules. You choose what to copy or delete in production. Deleting a component is refused
+    if it would also delete an unselected component; select those dependencies too. List views, individual translation
+    labels and role field permissions must first be removed in Setup.
+    Currency settings and rates are managed separately: a document's standard currency options can be deployed only
+    when they match production's active currencies. A document currency field present only in production is retained.
 - **Real-time collaboration**: pages update as soon as someone changes a record, a notification arrives or an
   administrator changes the configuration.
   - Record pages show who else is viewing the record and which field someone is editing. Only people who can read the
@@ -1220,8 +1224,17 @@ npm run e2e         # builds the web app, then runs Playwright against a fresh d
 
 titoForce covers the core of each product area but none of these products in full. Notable gaps:
 
-- **Lead conversion recovery**: if the server stops during conversion, its database claim remains. Before deleting the
-  corresponding row from `lead_conversion_claims`, check the lead and any partially created records.
+- **Lead conversion recovery**: interrupted or failed conversions preserve partially created records; they never
+  automatically delete them, since those records may have been edited or referenced. Retrying returns HTTP 409 while
+  any listed partial record survives, with only the identifiers the caller can read in `error.details.recordIds`.
+  Review the leftovers and their dependencies before removing them through normal permission-checked record deletion;
+  retrying can proceed once all listed records are gone. Unreadable leftovers still block recovery; ask an administrator
+  with access to review them. Active claims block concurrent conversion; interrupted claims become eligible for
+  recovery after five minutes without progress (or immediately after a caught failure).
+  Legacy claims without a `created` list, or claims with an invalid list, require explicit administrator reconciliation
+  of the lead and any partial records before the corresponding `lead_conversion_claims` row is removed; do not treat
+  a missing list as empty or clear the claim blindly. New claims store an explicit empty list before creating records.
+  An already-converted lead is never converted again; stale-claim cleanup preserves its converted records.
 - **Integrations**: emails and templates are plain text, without formatting or images. TitoDocs documents are created
   empty, Jarvis reads its briefing only when the link is added, Open-Workflows exports must be added by hand, and
   there is no Slack or Teams app for working in titoForce from them (slash commands, two-way sync). Shared inboxes have no
@@ -1240,7 +1253,6 @@ titoForce covers the core of each product area but none of these products in ful
 - **Platform**:
   - Real-time updates only reach people connected to the same server process. Running several processes would
     need a shared message bus.
-  - Deployments add and update components in production but never delete them, and they cannot be undone.
   - The GraphQL API is read-only, and joined tables cannot be used as the source of reports or dashboards.
   - Only the default organization can use the server's SMTP relay and phone number. The mailboxes and calendars of
     other organizations only sync while the organization is in use (see [Organizations](#organizations)).

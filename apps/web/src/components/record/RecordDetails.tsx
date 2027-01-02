@@ -5,7 +5,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, editConflict, errorMessage } from '../../api.ts';
 import { inSentence, t } from '../../i18n/index.ts';
 import { hex } from '../../lib/colors.ts';
-import { formatDateTime, optionLabel, relativeTime } from '../../lib/format.ts';
+import { formatDateTime, optionLabel, recordCurrency, relativeTime } from '../../lib/format.ts';
 import { invalidateRecordData, usePermissions } from '../../lib/hooks.ts';
 import { pageSections } from '../../lib/layout.ts';
 import { useEditingPresence } from '../../lib/realtime.tsx';
@@ -161,7 +161,7 @@ function InlineField({
         <label htmlFor={inputId} className="mb-1 block text-xs font-medium text-slate-600">
           {field.label}
         </label>
-        <FieldInput id={inputId} field={field} value={value} refLabel={label} onChange={setValue} />
+        <FieldInput id={inputId} field={field} value={value} currency={recordCurrency(record.object, record)} refLabel={label} onChange={setValue} />
         {conflict && theirs ? (
           <div role="alert" className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
             <p className="flex items-center gap-1.5">
@@ -169,7 +169,7 @@ function InlineField({
               {t('collab.fieldConflict', { name: theirs.by ?? t('collab.someone'), time: relativeTime(theirs.at) })}
             </p>
             <div className="mt-1 text-sm break-words text-slate-900">
-              <FieldValue field={field} value={theirs.value} refs={refs} />
+              <FieldValue field={field} value={theirs.value} refs={refs} currency={recordCurrency(record.object, record)} />
             </div>
           </div>
         ) : (
@@ -208,7 +208,7 @@ function InlineField({
       </dt>
       <dd className="mt-0.5 flex min-h-6 items-start justify-between gap-2 text-sm text-slate-900">
         <span className={cx('min-w-0 break-words', field.type === 'longtext' && 'whitespace-pre-wrap')}>
-          <FieldValue field={field} value={current} refs={refs} />
+          <FieldValue field={field} value={current} refs={refs} currency={recordCurrency(record.object, record)} />
         </span>
         {editable && (
           <button

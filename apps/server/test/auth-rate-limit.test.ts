@@ -38,6 +38,7 @@ async function setup() {
   const session = { user: { id: 'user-1' }, permissions: {}, principal: {} };
   const services = {
     config: { secureCookies: false },
+    currency: { settings: () => ({ corporate: 'USD', active: ['USD'], enabled: false }) },
     users: {
       login: async () => { await login.verify(); return { token: 'token' }; },
       changePassword: password.verify,

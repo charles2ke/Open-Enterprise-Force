@@ -109,15 +109,24 @@ export interface CreateUserInput {
   avatarColor?: string;
 }
 
+/** Per object, the fields that at least one role cannot see. */
+export type FieldRestrictions = ReadonlyMap<string, ReadonlySet<string>>;
+
 export class UserService {
   private db: Db;
   private mfa: MfaService;
   private challenges: ChallengeStore;
   private tenantId: string;
   /** Per object, the fields that at least one role cannot see; they are kept out of the search index. */
-  private hiddenFields = new Map<string, Set<string>>();
+  private hiddenFields: FieldRestrictions = new Map();
+  /** The latest reload of `hiddenFields` that started, and the latest one whose result is stored. */
+  private started = 0;
+  private loaded = 0;
   /** Called with the objects whose search-index exclusions changed (wired to re-index them). */
   onSearchFieldsChanged: ((objects: string[]) => Promise<void>) | null = null;
+
+  /** Called after a role was saved or deleted. */
+  onRolesChanged: (() => void) | null = null;
 
   constructor(db: Db, mfa: MfaService, challenges: ChallengeStore, tenantId = 'default') {
     this.db = db;
@@ -126,8 +135,9 @@ export class UserService {
     this.tenantId = tenantId;
   }
 
-  async listRoles(): Promise<RoleDef[]> {
-    const rows = await this.db.all<{ id: string; name: string; description: string; permissions: string }>('SELECT * FROM roles ORDER BY name');
+  async listRoles(db: Db = this.db): Promise<RoleDef[]> {
+    const lock = db !== this.db && db.dialect === 'postgres' ? ' FOR UPDATE' : '';
+    const rows = await db.all<{ id: string; name: string; description: string; permissions: string }>(`SELECT * FROM roles ORDER BY name${lock}`);
     return rows.map((r) => ({ id: r.id, name: r.name, description: r.description, permissions: rolePermissions(r.permissions) }));
   }
 
@@ -135,8 +145,17 @@ export class UserService {
     return this.hiddenFields.get(object) ?? EMPTY_SET;
   }
 
-  /** Reloads which fields some role cannot see. Returns the objects whose set changed. */
-  async refreshFieldRestrictions(): Promise<string[]> {
+  /** The fields some role cannot see, per object. */
+  get fieldRestrictions(): FieldRestrictions {
+    return this.hiddenFields;
+  }
+
+  /**
+   * Reloads which fields some role cannot see. Returns the objects whose set is another than in `before`: pass the
+   * restrictions from before a role was saved, as they may have been reloaded for another process since.
+   */
+  async refreshFieldRestrictions(before: FieldRestrictions = this.hiddenFields): Promise<string[]> {
+    const run = ++this.started;
     const next = new Map<string, Set<string>>();
     for (const role of await this.listRoles()) {
       for (const [object, fields] of Object.entries(role.permissions.fields ?? {})) {
@@ -149,18 +168,27 @@ export class UserService {
       }
     }
     const same = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined) => (a?.size ?? 0) === (b?.size ?? 0) && [...(a ?? [])].every((x) => b?.has(x));
-    const changed = [...new Set([...this.hiddenFields.keys(), ...next.keys()])].filter((o) => !same(this.hiddenFields.get(o), next.get(o)));
-    this.hiddenFields = next;
-    return changed;
+    // A reload that started later has already stored a newer state.
+    if (run > this.loaded) {
+      this.loaded = run;
+      this.hiddenFields = next;
+    }
+    const now = this.hiddenFields;
+    return [...new Set([...before.keys(), ...now.keys()])].filter((o) => !same(before.get(o), now.get(o)));
   }
 
-  private async fieldRestrictionsChanged(): Promise<void> {
-    const changed = await this.refreshFieldRestrictions();
-    if (changed.length && this.onSearchFieldsChanged) await this.onSearchFieldsChanged(changed);
+  private async fieldRestrictionsChanged(before: FieldRestrictions): Promise<void> {
+    try {
+      const changed = await this.refreshFieldRestrictions(before);
+      if (changed.length && this.onSearchFieldsChanged) await this.onSearchFieldsChanged(changed);
+    } finally {
+      this.onRolesChanged?.();
+    }
   }
 
   /** Drops field-level settings for a deleted field, or for every field of a deleted object. */
   async removeFieldPermissions(object: string, field?: string): Promise<void> {
+    const before = this.hiddenFields;
     for (const role of await this.listRoles()) {
       const fields = role.permissions.fields?.[object];
       if (!fields || (field !== undefined && !(field in fields))) continue;
@@ -173,21 +201,26 @@ export class UserService {
       }
       await this.db.run('UPDATE roles SET permissions = ? WHERE id = ?', [JSON.stringify({ ...role.permissions, fields: nextFields }), role.id]);
     }
-    await this.fieldRestrictionsChanged();
+    await this.fieldRestrictionsChanged(before);
   }
 
   async getRole(id: string): Promise<RoleDef | undefined> {
     return (await this.listRoles()).find((r) => r.id === id);
   }
 
-  async upsertRole(role: RoleDef): Promise<RoleDef> {
-    await this.db.run(
+  async upsertRole(role: RoleDef, db: Db = this.db): Promise<RoleDef> {
+    const before = this.hiddenFields;
+    await db.run(
       `INSERT INTO roles (id, name, description, permissions) VALUES (?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET name = excluded.name, description = excluded.description, permissions = excluded.permissions`,
       [role.id, role.name, role.description, JSON.stringify(role.permissions)],
     );
-    await this.fieldRestrictionsChanged();
+    if (db === this.db) await this.fieldRestrictionsChanged(before);
     return role;
+  }
+
+  async rolePermissionsChanged(before: FieldRestrictions): Promise<void> {
+    await this.fieldRestrictionsChanged(before);
   }
 
   async deleteRole(id: string): Promise<void> {
@@ -199,8 +232,9 @@ export class UserService {
     if (rule) throw conflict(`The sharing rule "${rule.name}" uses this role; change or delete the rule first`);
     const provider = await this.db.get<{ name: string }>('SELECT name FROM sso_providers WHERE default_role = ? LIMIT 1', [id]);
     if (provider) throw conflict(`Single sign-on provider "${provider.name}" gives this role to new users; change the provider first`);
+    const before = this.hiddenFields;
     await this.db.run('DELETE FROM roles WHERE id = ?', [id]);
-    await this.fieldRestrictionsChanged();
+    await this.fieldRestrictionsChanged(before);
   }
 
   async listUsers(includeAgents = true): Promise<UserDTO[]> {
@@ -365,7 +399,7 @@ export class UserService {
     await this.challenges.revokeForUser(userId);
   }
 
-  async resolveSession(token: string): Promise<(Omit<SessionInfo, 'organization'> & { principal: Principal }) | null> {
+  async resolveSession(token: string): Promise<(Omit<SessionInfo, 'organization' | 'currency'> & { principal: Principal }) | null> {
     if (tokenTenant(token) !== this.tenantId) return null;
     const row = await this.db.get<UserRow & { expires_at: string }>(
       `${USER_SELECT} JOIN sessions s ON s.user_id = u.id WHERE s.id = ? AND s.expires_at > ? AND u.active = 1`,

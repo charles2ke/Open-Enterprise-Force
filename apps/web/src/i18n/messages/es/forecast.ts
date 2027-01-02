@@ -2,6 +2,7 @@ import type { Translation } from '../../index.ts';
 
 export default {
   title: 'Previsión de ventas',
+  unavailable: 'La previsión no está disponible porque la moneda de una oportunidad está oculta o falta un tipo de cambio.',
   subtitle: {
     one: '{objects} que se cierran en el plazo de {count} mes (a partir del inicio de este mes).',
     other: '{objects} que se cierran en el plazo de {count} meses (a partir del inicio de este mes).',

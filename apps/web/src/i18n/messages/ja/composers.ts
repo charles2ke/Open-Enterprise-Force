@@ -93,4 +93,21 @@ export default {
     addedTo: '会議を{calendar}に追加しました',
     calendarError: '会議は保存されましたが、カレンダーに登録できませんでした：{error}',
   },
+
+  format: {
+    toggle: '書式',
+    toolbar: '書式ツール',
+    bold: '太字',
+    italic: '斜体',
+    underline: '下線',
+    heading: '見出し',
+    bullets: '箇条書き',
+    numbers: '番号付きリスト',
+    link: 'リンク',
+    linkAddress: 'リンク先のアドレス',
+    addLink: 'リンクを追加',
+    removeLink: 'リンクを解除',
+    image: '画像を挿入',
+    imageInvalid: '{limit} 以下の PNG、JPEG、GIF、WebP 画像を選択してください',
+  },
 } satisfies Translation['composers'];

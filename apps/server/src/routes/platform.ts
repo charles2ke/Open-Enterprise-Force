@@ -36,6 +36,27 @@ export function platformRoutes(app: FastifyInstance, s: Services): void {
     return (await s.translations.translator(localeOf(req))).object(visibleDef(p, def));
   });
 
+  // ---------- currencies ----------
+
+  const currencyChanges = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } };
+  app.get('/api/currencies', reads, async (req) => {
+    assertSetup(principalOf(req));
+    return s.currency.status();
+  });
+  app.put('/api/currencies', currencyChanges, async (req) => {
+    assertSetup(principalOf(req));
+    return s.currency.configure(parse(schemas.currencies, req.body));
+  });
+  app.put('/api/currencies/rates', currencyChanges, async (req) => {
+    assertSetup(principalOf(req));
+    return s.currency.setRate(parse(schemas.currencyRate, req.body));
+  });
+  app.delete('/api/currencies/rates/:currency/:startDate', currencyChanges, async (req) => {
+    assertSetup(principalOf(req));
+    const { currency, startDate } = parse(schemas.currencyRateKey, params(req));
+    return s.currency.deleteRate(currency, startDate);
+  });
+
   app.post('/api/objects', async (req, reply) => {
     assertSetup(principalOf(req));
     const def = await s.metadata.createCustomObject(parse(schemas.createObject, req.body));
@@ -191,13 +212,20 @@ export function platformRoutes(app: FastifyInstance, s: Services): void {
     const body = parse(schemas.role, req.body);
     // The administrator role always keeps setup access so the org cannot be locked out.
     if (id === 'admin') body.permissions.setup = true;
-    checkRole(s.metadata, { id, ...body });
-    body.permissions.fields = cleanFieldPermissions(s.metadata, body.permissions);
-    const current = await s.users.getRole(id);
-    const objects = s.metadata.list();
-    const problem = firstNewProblem(current ? fieldSecurityProblems(objects, current.permissions, 'this role') : [], fieldSecurityProblems(objects, body.permissions, 'this role'));
-    if (problem) throw badRequest(problem.message);
-    return s.users.upsertRole({ id, ...body });
+    const saved = await s.db.transaction(async (tx) => {
+      await s.currency.lockConfiguration(tx);
+      await s.metadata.reload(tx);
+      checkRole(s.metadata, { id, ...body });
+      body.permissions.fields = cleanFieldPermissions(s.metadata, body.permissions);
+      const current = (await s.users.listRoles(tx)).find((role) => role.id === id);
+      const objects = s.metadata.list();
+      const problem = firstNewProblem(current ? fieldSecurityProblems(objects, current.permissions, 'this role') : [], fieldSecurityProblems(objects, body.permissions, 'this role'));
+      if (problem) throw badRequest(problem.message);
+      const before = s.users.fieldRestrictions;
+      return { role: await s.users.upsertRole({ id, ...body }, tx), before };
+    });
+    await s.users.rolePermissionsChanged(saved.before);
+    return saved.role;
   });
 
   app.delete('/api/roles/:id', async (req) => {

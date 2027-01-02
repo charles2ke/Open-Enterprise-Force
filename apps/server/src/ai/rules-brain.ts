@@ -3,6 +3,8 @@
 // and writes a markdown answer. It is intentionally transparent and limited; it is not an LLM.
 import {
   type AgentDef,
+  amountCurrency,
+  type CurrencySettings,
   fieldAccess,
   type FieldDef,
   type FilterRule,
@@ -40,6 +42,7 @@ export type BrainMetadata = Pick<MetadataService, 'get' | 'list' | 'require'>;
 
 export interface BrainContext {
   metadata: BrainMetadata;
+  currencies: CurrencySettings;
   /** Permissions of the acting user; `null` in system context. */
   permissions: RolePermissions | null;
   agent: AgentDef;
@@ -68,20 +71,22 @@ const wordRe = (w: string, plural = true) => new RegExp(`(?:^|[^a-z0-9])${esc(w.
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const escapeMd = (s: string) => s.replace(/([[\]])/g, '\\$1');
 export const link = (r: { id: string; name: string }) => `[${escapeMd(r.name || r.id)}](/r/${r.id})`;
-const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+/** `currency` null: not known, the amount is a plain number. */
+const money = (n: number, currency: string | null) =>
+  Math.round(n).toLocaleString('en-US', currency ? { style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 0 } : undefined);
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
 const ID_RE = /\b[a-z]{2,6}_[0-9a-z]{18,24}\b/;
 const CLOSED_RE = /^(closed.*|.*\bwon|.*\blost|converted|completed?|done|resolved|cancell?ed|rejected|unqualified|terminated|hired|declined|archived|inactive|filled)$/i;
 
-function formatValue(f: FieldDef | undefined, v: unknown): string {
+function formatValue(f: FieldDef | undefined, v: unknown, currency: string | null): string {
   if (isBlank(v)) return '—';
   if (v && typeof v === 'object' && !Array.isArray(v) && 'id' in v) {
     const r = v as { id: string; name: string | null };
     return r.name ? link({ id: r.id, name: r.name }) : r.id;
   }
   const kind = f ? numberFormat(f) : null;
-  if (kind === 'currency') return money(Number(v));
+  if (kind === 'currency') return money(Number(v), currency);
   if (kind === 'percent') return `${Number(v)}%`;
   if (kind === 'number') return Number(v).toLocaleString('en-US');
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
@@ -91,7 +96,7 @@ function formatValue(f: FieldDef | undefined, v: unknown): string {
 }
 
 function formatMetric(result: ReportResult, value: number): string {
-  if (result.format === 'currency') return money(value);
+  if (result.format === 'currency') return money(value, result.currency ?? null);
   if (result.format === 'percent') return `${Math.round(value * 10) / 10}%`;
   return (Math.round(value * 100) / 100).toLocaleString('en-US');
 }
@@ -368,7 +373,7 @@ async function* parseFilters(ctx: BrainContext, def: ObjectDef, text: string, op
       const word = cmp[1]!;
       const op: FilterRule['op'] = /over|above|more|greater|bigger|larger|^>$/.test(word) ? 'gt' : /at least|>=/.test(word) ? 'gte' : /at most|<=/.test(word) ? 'lte' : 'lt';
       rules.push({ field: amountField.apiName, op, value: n });
-      notes.push(`${amountField.label} ${{ gt: '>', gte: '≥', lt: '<', lte: '≤' }[op as 'gt']} ${numberFormat(amountField) === 'currency' ? money(n) : n}`);
+      notes.push(`${amountField.label} ${{ gt: '>', gte: '≥', lt: '<', lte: '≤' }[op as 'gt']} ${numberFormat(amountField) === 'currency' ? money(n, amountCurrency(ctx.currencies, def.apiName)) : n}`);
     }
   }
 
@@ -432,12 +437,15 @@ function displayFields(def: ObjectDef, exclude: string[] = []): FieldDef[] {
   return out;
 }
 
-function recordLine(def: ObjectDef | undefined, r: Summary, max = 3): string {
+/** The currency of a record's amounts as get_record and query_records report it. */
+const summaryCurrency = (ctx: BrainContext, r: Summary) => (typeof r.amounts_currency === 'string' ? r.amounts_currency : amountCurrency(ctx.currencies, r.object));
+
+function recordLine(ctx: BrainContext, def: ObjectDef | undefined, r: Summary, max = 3): string {
   const parts = def
     ? displayFields(def)
         .filter((f) => !isBlank(r[f.apiName]))
         .slice(0, max)
-        .map((f) => `${f.label}: ${formatValue(f, r[f.apiName])}`)
+        .map((f) => `${f.label}: ${formatValue(f, r[f.apiName], summaryCurrency(ctx, r))}`)
     : [];
   return `- ${link(r)}${parts.length ? ` — ${parts.join(' · ')}` : ''}`;
 }
@@ -603,9 +611,9 @@ async function* summarize(ctx: BrainContext, text: string, lower: string): Brain
         .filter((f) => !isBlank(rec[f.apiName]) && f.type !== 'longtext')
         .slice(0, 6)
     : [];
-  for (const f of facts) lines.push(`- ${f.label}: ${formatValue(f, rec[f.apiName])}`);
+  for (const f of facts) lines.push(`- ${f.label}: ${formatValue(f, rec[f.apiName], summaryCurrency(ctx, rec))}`);
   const desc = def?.fields.find((f) => f.type === 'longtext' && !isBlank(rec[f.apiName]));
-  if (desc) lines.push(`- ${desc.label}: ${formatValue(desc, rec[desc.apiName])}`);
+  if (desc) lines.push(`- ${desc.label}: ${formatValue(desc, rec[desc.apiName], null)}`);
 
   const rel = yield* call('get_related_records', { id: t.id });
   const lists = rel.ok ? (rel.result as { list: string; total: number }[]) : [];
@@ -848,7 +856,7 @@ async function* updateRecord(ctx: BrainContext, text: string): BrainPlan {
   const changes = Object.entries(fields)
     .map(([k, v]) => {
       const f = def.fields.find((x) => x.apiName === k);
-      const shown = k === 'owner_id' ? ctx.users.find((u) => u.id === v)?.name : f?.type === 'lookup' ? 'linked record' : formatValue(f, v);
+      const shown = k === 'owner_id' ? ctx.users.find((u) => u.id === v)?.name : f?.type === 'lookup' ? 'linked record' : formatValue(f, v, amountCurrency(ctx.currencies, def.apiName));
       return `${f?.label ?? 'Owner'} → **${shown}**`;
     })
     .join(', ');
@@ -983,7 +991,7 @@ async function* findRecords(ctx: BrainContext, text: string, lower: string, def:
   const scope = filters.notes.length ? ` (${filters.notes.join('; ')})` : '';
   if (!total) return `No ${def.pluralLabel.toLowerCase()} found${scope}.`;
   const lines = [`Found **${total}** ${total === 1 ? def.label.toLowerCase() : def.pluralLabel.toLowerCase()}${scope}${total > records.length ? ` — showing ${records.length}` : ''}:`];
-  for (const r of records) lines.push(recordLine(def, r));
+  for (const r of records) lines.push(recordLine(ctx, def, r));
   return lines.join('\n');
 }
 

@@ -51,6 +51,11 @@ export interface FinanceSummary {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+/** An amount of a document in the corporate currency. */
+const corporate = (doc: CrmRecord, field: string, requireRate: boolean): number | null => {
+  if (requireRate && (!doc.currency || !Number.isFinite(doc.currency.rate) || doc.currency.rate <= 0)) return null;
+  return num(doc.fields[field]) * (doc.currency?.rate ?? 1);
+};
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : Number(v) || 0);
 
 function bucketFor(daysPastDue: number): AgingBucket {
@@ -104,12 +109,17 @@ export class FinanceService {
     return out;
   }
 
-  private async openBalances(principal: Principal, object: string, openStatuses: string[], asOf: string, state: { truncated: boolean }): Promise<OpenBalances> {
+  private async openBalances(principal: Principal, object: string, openStatuses: string[], asOf: string, state: { truncated: boolean }): Promise<OpenBalances | null> {
     const docs = await this.all(principal, object, { match: 'all', rules: [{ field: 'status', op: 'in', value: openStatuses }] }, state);
     const result: OpenBalances = { open: 0, overdue: 0, count: 0, overdueCount: 0, aging: Object.fromEntries(AGING_BUCKETS.map((b) => [b, 0])) as Record<AgingBucket, number> };
     const today = Date.parse(asOf);
+    let unavailable = false;
     for (const doc of docs) {
-      const balance = num(doc.fields.balance_due);
+      const balance = corporate(doc, 'balance_due', this.metadata.currencies?.enabled === true);
+      if (balance === null) {
+        unavailable = true;
+        continue;
+      }
       if (balance <= 0) continue;
       const due = typeof doc.fields.due_date === 'string' ? Date.parse(doc.fields.due_date) : Number.NaN;
       const daysPastDue = Number.isNaN(due) ? 0 : Math.floor((today - due) / DAY_MS);
@@ -125,11 +135,11 @@ export class FinanceService {
     result.open = round2(result.open);
     result.overdue = round2(result.overdue);
     for (const b of AGING_BUCKETS) result.aging[b] = round2(result.aging[b]);
-    return result;
+    return unavailable ? null : result;
   }
 
   /** Incoming and outgoing payments of the last six months (oldest first). */
-  private async cashFlow(principal: Principal, today: Date, state: { truncated: boolean }): Promise<CashFlowMonth[]> {
+  private async cashFlow(principal: Principal, today: Date, state: { truncated: boolean }): Promise<CashFlowMonth[] | null> {
     const months: CashFlowMonth[] = [];
     for (let i = 5; i >= 0; i--) {
       const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - i, 1));
@@ -144,13 +154,19 @@ export class FinanceService {
       ],
     };
     const byKey = new Map(months.map((m) => [m.key, m]));
+    let unavailable = false;
     for (const p of await this.all(principal, 'payment', filters, state)) {
       const month = byKey.get(String(p.fields.payment_date ?? '').slice(0, 7));
       if (!month) continue;
-      if (p.fields.direction === 'Incoming') month.incoming += num(p.fields.amount);
-      else if (p.fields.direction === 'Outgoing') month.outgoing += num(p.fields.amount);
+      const amount = corporate(p, 'amount', this.metadata.currencies?.enabled === true);
+      if (amount === null) {
+        unavailable = true;
+        continue;
+      }
+      if (p.fields.direction === 'Incoming') month.incoming += amount;
+      else if (p.fields.direction === 'Outgoing') month.outgoing += amount;
     }
-    return months.map((m) => ({ ...m, incoming: round2(m.incoming), outgoing: round2(m.outgoing), net: round2(m.incoming - m.outgoing) }));
+    return unavailable ? null : months.map((m) => ({ ...m, incoming: round2(m.incoming), outgoing: round2(m.outgoing), net: round2(m.incoming - m.outgoing) }));
   }
 
   /** Net balance per GL account from the lines of posted journal entries. */

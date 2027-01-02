@@ -6,6 +6,7 @@ import { api, errorMessage } from '../api.ts';
 import { t } from '../i18n/index.ts';
 import { useObjects } from '../lib/hooks.ts';
 import { useConfirm, useToast } from './feedback.tsx';
+import { MessageField } from './RichText.tsx';
 import { Badge, Button, EmptyState, ErrorBanner, FormField, IconButton, Loading, Modal } from './ui.tsx';
 
 const KEY = ['email-templates'];
@@ -29,9 +30,10 @@ function TemplateEditor({ template, shared, onClose }: { template: EmailTemplate
   const [object, setObject] = useState(template?.object ?? '');
   const [subject, setSubject] = useState(template?.subject ?? '');
   const [body, setBody] = useState(template?.body ?? '');
+  const [html, setHtml] = useState<string | null>(template?.html ?? null);
   const save = useMutation({
     mutationFn: () => {
-      const input: EmailTemplateInput = { name, object: object || null, subject, body };
+      const input: EmailTemplateInput = { name, object: object || null, subject, body, html };
       return template ? api.put<EmailTemplateDTO>(`/api/email-templates/${template.id}`, input) : api.post<EmailTemplateDTO>('/api/email-templates', { ...input, shared });
     },
     onSuccess: async (saved) => {
@@ -81,7 +83,17 @@ function TemplateEditor({ template, shared, onClose }: { template: EmailTemplate
           <input id={`${fieldId}-subject`} className="input" required maxLength={255} value={subject} onChange={(e) => setSubject(e.target.value)} />
         </FormField>
         <FormField label={t('composers.email.message')} htmlFor={`${fieldId}-body`}>
-          <textarea id={`${fieldId}-body`} className="input min-h-48 font-mono text-xs" value={body} onChange={(e) => setBody(e.target.value)} />
+          <MessageField
+            id={`${fieldId}-body`}
+            className={html === null ? 'min-h-48 font-mono text-xs' : 'min-h-48'}
+            label={t('composers.email.message')}
+            body={body}
+            html={html}
+            onChange={(m) => {
+              setBody(m.body);
+              setHtml(m.html);
+            }}
+          />
         </FormField>
         <div className="space-y-1 rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-600">
           <p>{t('emailTemplates.placeholders')}</p>

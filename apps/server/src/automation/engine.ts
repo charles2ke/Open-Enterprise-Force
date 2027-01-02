@@ -34,6 +34,8 @@ export class AutomationService {
   private metadata: MetadataService;
   private executor: ActionExecutor;
   private cache: AutomationDef[] | null = null;
+  /** Called after automations were saved or deleted. */
+  onChange: (() => void) | null = null;
   agentIds: () => Promise<Set<string>> = async () => new Set();
 
   constructor(db: Db, metadata: MetadataService, executor: ActionExecutor, events: EventBus) {
@@ -121,6 +123,7 @@ export class AutomationService {
       now,
     ]);
     this.cache = null;
+    this.onChange?.();
     return this.get(id);
   }
 
@@ -130,14 +133,16 @@ export class AutomationService {
     const a = await this.validate({ ...base, ...input, object: current.object });
     await this.db.run('UPDATE automations SET active = ?, definition = ?, updated_at = ? WHERE id = ?', [a.active ? 1 : 0, JSON.stringify(a), nowIso(), id]);
     this.cache = null;
+    this.onChange?.();
     return this.get(id);
   }
 
-  async delete(id: string): Promise<void> {
+  async delete(id: string, preserveRunHistory = false): Promise<void> {
     await this.get(id);
     await this.db.run('DELETE FROM automations WHERE id = ?', [id]);
-    await this.db.run('DELETE FROM automation_runs WHERE automation_id = ?', [id]);
+    if (!preserveRunHistory) await this.db.run('DELETE FROM automation_runs WHERE automation_id = ?', [id]);
     this.cache = null;
+    this.onChange?.();
   }
 
   async runs(filter: { automationId?: string; recordId?: string; limit?: number } = {}): Promise<AutomationRun[]> {

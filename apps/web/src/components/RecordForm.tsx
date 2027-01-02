@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import { ApiError, api, editConflict, errorField } from '../api.ts';
 import { formatList, t } from '../i18n/index.ts';
-import { relativeTime } from '../lib/format.ts';
+import { inputCurrency, relativeTime } from '../lib/format.ts';
 import { invalidateRecordData, useAuth, useObjectDef, usePermissions } from '../lib/hooks.ts';
 import { type PageSection, pageSections, useLayout } from '../lib/layout.ts';
 import { useEditingPresence } from '../lib/realtime.tsx';
@@ -193,7 +193,7 @@ function RecordForm({ def, layout, record, refs, initial, initialLabels, onClose
   const shown = (apiName: string, value: unknown): ReactNode => {
     if (apiName === 'owner_id') return typeof value === 'string' ? <UserChip id={value} name={refs?.[value]?.name} /> : '—';
     const f = def.fields.find((x) => x.apiName === apiName);
-    return f ? <FieldValue field={f} value={value} refs={{ ...refs, ...picked }} /> : String(value ?? '—');
+    return f ? <FieldValue field={f} value={value} refs={{ ...refs, ...picked }} currency={inputCurrency(def, values)} /> : String(value ?? '—');
   };
 
   const dialog = useRef<HTMLDivElement>(null);
@@ -287,7 +287,7 @@ function RecordForm({ def, layout, record, refs, initial, initialLabels, onClose
                       error={fieldErrors[f.apiName]}
                       className={s.columns === 2 && (f.type === 'longtext' || f.type === 'multipicklist') ? 'sm:col-span-2' : undefined}
                     >
-                      <FieldInput id={`f-${f.apiName}`} field={f} value={values[f.apiName]} invalid={!!fieldErrors[f.apiName]} refLabel={labels[String(values[f.apiName] ?? '')]} onChange={(v, label) => set(f.apiName, v, label)} />
+                      <FieldInput id={`f-${f.apiName}`} field={f} value={values[f.apiName]} currency={inputCurrency(def, values)} invalid={!!fieldErrors[f.apiName]} refLabel={labels[String(values[f.apiName] ?? '')]} onChange={(v, label) => set(f.apiName, v, label)} />
                     </FormField>
                   ))}
                   {idx === 0 && showOwner && (

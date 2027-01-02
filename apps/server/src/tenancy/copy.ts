@@ -67,6 +67,10 @@ export const SANDBOX_COPY: Record<Exclude<Table, NotCopied>, 'config' | 'data'> 
   email_templates: 'config',
   email_links: 'data',
   joined_tables: 'config',
+  posting_queue: 'data',
+  posting_documents: 'data',
+  posting_records: 'data',
+  currency_rates: 'config',
 };
 
 /** Primary-key order used to page through each table (default "id"). */
@@ -81,6 +85,10 @@ const ORDER: Partial<Record<Table, string>> = {
   settings: 'key',
   translations: 'locale, key',
   sms_opt_outs: 'phone',
+  posting_queue: 'record_id',
+  posting_documents: 'record_id, kind',
+  posting_records: 'record_id',
+  currency_rates: 'currency, start_date',
 };
 
 const BATCH = 200;
