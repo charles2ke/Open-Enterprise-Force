@@ -132,6 +132,45 @@ describe('general ledger posting', () => {
     }
   });
 
+  it('takes the inventory-item lock before recomputing stock movement roll-ups on PostgreSQL', async () => {
+    if (s.db.dialect !== 'postgres') return;
+    const item = (await s.records.query(admin, 'inventory_item', { pageSize: 1 })).records[0]!;
+    const before = Number(item.fields.on_hand ?? 0);
+    let entered!: () => void;
+    let release!: () => void;
+    const acquired = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const held = s.db.transaction(async (tx) => {
+      await tx.get('SELECT id FROM records WHERE id = ? FOR UPDATE', [item.id]);
+      entered();
+      await gate;
+    });
+    await acquired;
+
+    let movement: Promise<CrmRecord> | undefined;
+    try {
+      movement = s.records.create(admin, 'stock_movement', {
+        name: 'Stock roll-up lock check',
+        inventory_item: item.id,
+        type: 'Receipt',
+        quantity: 3,
+        movement_date: today(),
+      }, { silent: true });
+      await vi.waitFor(async () => {
+        const waiting = await s.db.get<{ c: number }>(
+          "SELECT COUNT(*) AS c FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT id FROM records WHERE id = $1 FOR UPDATE%'",
+        );
+        expect(Number(waiting?.c)).toBeGreaterThan(0);
+      });
+    } finally {
+      release();
+      await held;
+      if (movement) await movement;
+    }
+
+    expect(Number((await s.records.getRaw(item.id))!.fields.on_hand)).toBe(before + 3);
+  });
+
   it('posts an invoice when it is issued, corrects it when it changes and reverses it when void', async () => {
     const inv = await invoice({ name: 'INV-P1', tax_rate: 8.25 }, 100);
     expect((await ledger(inv.id)).entries).toEqual([]);

@@ -47,10 +47,15 @@ export async function lockDeploymentRecords(tx: Db, exclusive = false): Promise<
 
 async function assertCurrentDefinition(tx: Db, def: ObjectDef): Promise<void> {
   if (tx.dialect !== 'postgres') return;
-  const object = await tx.get<{ created_at: string }>('SELECT created_at FROM objects WHERE api_name = ?', [def.apiName]);
+  const object = await tx.get<{ created_at: string; updated_at: string }>('SELECT created_at, updated_at FROM objects WHERE api_name = ?', [def.apiName]);
   const fields = await tx.all<{ api_name: string }>('SELECT api_name FROM fields WHERE object_api_name = ?', [def.apiName]);
   const names = new Set(fields.map((f) => f.api_name));
-  if (!object || object.created_at !== def.createdAt || def.fields.some((f) => !names.has(f.apiName))) {
+  if (
+    !object ||
+    object.created_at !== def.createdAt ||
+    object.updated_at !== def.updatedAt ||
+    def.fields.some((f) => !names.has(f.apiName))
+  ) {
     throw conflict(`Configuration for ${def.label} changed; refresh and try again`);
   }
 }
@@ -397,6 +402,9 @@ export class RecordService {
     const document = currencyDocument(this.metadata, def.apiName);
     if (!document || !records.length) return records;
     if (!canSeeField(principal, document, this.metadata.field(document, CURRENCY_FIELD)!)) return records;
+    const dateName = CURRENCY_DOCUMENTS[document]?.date;
+    const dateField = dateName ? this.metadata.field(document, dateName) : undefined;
+    if (dateField && !canSeeField(principal, document, dateField)) return records;
     const { currencies } = this.metadata;
     const parents = new Map<string, CrmRecord>();
     if (document !== def.apiName) {
@@ -1308,6 +1316,16 @@ export class RecordService {
       }
     }
     await this.lockJournalEntries(tx, targets.get('journal_entry') ?? []);
+    if (
+      tx.dialect === 'postgres' &&
+      childObject === 'stock_movement' &&
+      this.isStandardObject('stock_movement') &&
+      this.isStandardObject('inventory_item')
+    ) {
+      for (const id of [...(targets.get('inventory_item') ?? [])].sort()) {
+        await tx.get('SELECT id FROM records WHERE id = ? FOR UPDATE', [id]);
+      }
+    }
     for (const [parentObject, ids] of targets) for (const pid of ids) await this.recomputeParent(tx, parentObject, pid, depth);
   }
 

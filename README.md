@@ -1224,8 +1224,17 @@ npm run e2e         # builds the web app, then runs Playwright against a fresh d
 
 titoForce covers the core of each product area but none of these products in full. Notable gaps:
 
-- **Lead conversion recovery**: if the server stops during conversion, its database claim remains. Before deleting the
-  corresponding row from `lead_conversion_claims`, check the lead and any partially created records.
+- **Lead conversion recovery**: interrupted or failed conversions preserve partially created records; they never
+  automatically delete them, since those records may have been edited or referenced. Retrying returns HTTP 409 while
+  any listed partial record survives, with only the identifiers the caller can read in `error.details.recordIds`.
+  Review the leftovers and their dependencies before removing them through normal permission-checked record deletion;
+  retrying can proceed once all listed records are gone. Unreadable leftovers still block recovery; ask an administrator
+  with access to review them. Active claims block concurrent conversion; interrupted claims become eligible for
+  recovery after five minutes without progress (or immediately after a caught failure).
+  Legacy claims without a `created` list, or claims with an invalid list, require explicit administrator reconciliation
+  of the lead and any partial records before the corresponding `lead_conversion_claims` row is removed; do not treat
+  a missing list as empty or clear the claim blindly. New claims store an explicit empty list before creating records.
+  An already-converted lead is never converted again; stale-claim cleanup preserves its converted records.
 - **Integrations**: emails and templates are plain text, without formatting or images. TitoDocs documents are created
   empty, Jarvis reads its briefing only when the link is added, Open-Workflows exports must be added by hand, and
   there is no Slack or Teams app for working in titoForce from them (slash commands, two-way sync). Shared inboxes have no

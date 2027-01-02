@@ -192,6 +192,31 @@ describe('records', () => {
     }
   });
 
+  it('publishes role changes even when field restriction reindexing fails', async () => {
+    const rep = (await s.users.getRole('sales_rep'))!;
+    const updated = {
+      ...rep,
+      permissions: {
+        ...rep.permissions,
+        fields: { ...rep.permissions.fields, account: { ...rep.permissions.fields?.account, description: 'none' as const } },
+      },
+    };
+    const reindex = vi.spyOn(s.records, 'reindexSearch').mockRejectedValueOnce(new Error('temporary reindex failure'));
+    const originalNotify = s.users.onRolesChanged;
+    const notify = vi.fn();
+    s.users.onRolesChanged = notify;
+    try {
+      await expect(s.users.upsertRole(updated)).rejects.toThrow('temporary reindex failure');
+      expect(notify).toHaveBeenCalledOnce();
+      expect((await s.users.getRole(rep.id))?.permissions.fields?.account?.description).toBe('none');
+      expect(s.users.fieldsHiddenFromSomeRole('account')).toContain('description');
+    } finally {
+      reindex.mockRestore();
+      s.users.onRolesChanged = originalNotify;
+      await s.users.upsertRole(rep);
+    }
+  });
+
   it('opens records to roles with own-record access through sharing rules, never granting delete', async () => {
     await s.users.upsertRole({
       id: 'territory_rep',

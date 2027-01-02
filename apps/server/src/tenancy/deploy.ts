@@ -588,8 +588,15 @@ async function publish(production: Services, components: ComponentRef[], before:
   production.automations.invalidate();
   production.translations.invalidate();
   production.graphql.invalidate();
-  // Deployed roles may hide other fields than before, which search must leave out.
-  for (const object of await production.users.refreshFieldRestrictions(restrictions)) await production.records.reindexSearch(object);
+  try {
+    // Deployed roles may hide other fields than before, which search must leave out.
+    for (const object of await production.users.refreshFieldRestrictions(restrictions)) {
+      await production.records.reindexSearch(object);
+    }
+  } finally {
+    // Other processes must reload committed role changes even when reindexing fails.
+    production.users.onRolesChanged?.();
+  }
   // Outside the deployment's transaction: recalculating uses transactions of its own.
   await recalculate(production, components, before);
   for (const [object, old] of before) {
@@ -609,7 +616,7 @@ async function exclusively<T>(production: Services, fn: () => Promise<T>): Promi
   await production.bus.exclusively('deploy', async () => {
     result = { value: await fn() };
   });
-  if (!result) throw conflict('Another deployment to this organization is running; try again when it is done');
+  if (!result) throw conflict('Another deployment to this organization is running, or the message bus is unavailable. Try again shortly.');
   return (result as { value: T }).value;
 }
 

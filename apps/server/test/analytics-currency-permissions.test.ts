@@ -45,7 +45,7 @@ function fixture() {
     fields: { invoice: { [CURRENCY_FIELD]: 'none' } },
   };
   const principal: Principal = { type: 'user', userId: 'u', name: 'User', permissions };
-  return { analytics, db, principal, permissions };
+  return { analytics, db, principal, permissions, defs };
 }
 
 describe('report currency field permissions', () => {
@@ -55,6 +55,36 @@ describe('report currency field permissions', () => {
   ])('does not aggregate %s monetary amounts when its document currency is hidden', async (object, field) => {
     const { analytics, db, principal } = fixture();
     await expect(analytics.aggregate(principal, object, { metric: { fn: 'sum', field } })).rejects.toMatchObject({ status: 403 });
+    expect(db.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['invoice', 'balance_due'],
+    ['invoice_line', 'unit_price'],
+  ])('does not aggregate %s monetary amounts when its document date is hidden', async (object, field) => {
+    const { analytics, db, principal, permissions } = fixture();
+    permissions.fields!.invoice![CURRENCY_FIELD] = 'read';
+    permissions.fields!.invoice!.invoice_date = 'none';
+
+    await expect(analytics.aggregate(principal, object, { metric: { fn: 'sum', field } })).rejects.toMatchObject({ status: 403 });
+    expect(db.get).not.toHaveBeenCalled();
+  });
+
+  it('does not aggregate line amounts when the document lookup is hidden', async () => {
+    const { analytics, db, principal, permissions } = fixture();
+    permissions.fields!.invoice![CURRENCY_FIELD] = 'read';
+    permissions.fields!.invoice_line = { invoice: 'none' };
+
+    await expect(analytics.aggregate(principal, 'invoice_line', { metric: { fn: 'sum', field: 'unit_price' } })).rejects.toMatchObject({ status: 403 });
+    expect(db.get).not.toHaveBeenCalled();
+  });
+
+  it('fails safely when a currency line has no document lookup field', async () => {
+    const { analytics, db, principal, permissions, defs } = fixture();
+    permissions.fields!.invoice![CURRENCY_FIELD] = 'read';
+    defs.get('invoice_line')!.fields = defs.get('invoice_line')!.fields.filter((field) => field.apiName !== 'invoice');
+
+    await expect(analytics.aggregate(principal, 'invoice_line', { metric: { fn: 'sum', field: 'unit_price' } })).rejects.toMatchObject({ status: 400 });
     expect(db.get).not.toHaveBeenCalled();
   });
 

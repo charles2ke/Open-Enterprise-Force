@@ -178,9 +178,12 @@ export class UserService {
   }
 
   private async fieldRestrictionsChanged(before: FieldRestrictions): Promise<void> {
-    const changed = await this.refreshFieldRestrictions(before);
-    if (changed.length && this.onSearchFieldsChanged) await this.onSearchFieldsChanged(changed);
-    this.onRolesChanged?.();
+    try {
+      const changed = await this.refreshFieldRestrictions(before);
+      if (changed.length && this.onSearchFieldsChanged) await this.onSearchFieldsChanged(changed);
+    } finally {
+      this.onRolesChanged?.();
+    }
   }
 
   /** Drops field-level settings for a deleted field, or for every field of a deleted object. */

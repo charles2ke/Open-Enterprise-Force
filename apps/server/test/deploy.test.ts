@@ -212,6 +212,51 @@ describe('deploying from a sandbox', () => {
     expect(history.map((d) => d.status)).toEqual(['succeeded', 'failed', 'failed']);
   });
 
+  it('publishes role invalidation when a deployed role cannot be reindexed', async () => {
+    const rep: RoleDef = (await call('sandbox', 'GET', '/api/roles')).json().find((r: RoleDef) => r.id === 'sales_rep');
+    const productionRole = (await production.users.getRole('sales_rep'))!;
+    const updated = await call('sandbox', 'PUT', '/api/roles/sales_rep', {
+      name: rep.name,
+      description: rep.description,
+      permissions: { ...rep.permissions, fields: { ...rep.permissions.fields, account: { ...rep.permissions.fields?.account, description: 'none' } } },
+    });
+    expect(updated.statusCode, updated.body).toBe(200);
+
+    const reindex = vi.spyOn(production.records, 'reindexSearch').mockRejectedValueOnce(new Error('temporary reindex failure'));
+    const originalNotify = production.users.onRolesChanged;
+    const notifyRoles = vi.fn();
+    production.users.onRolesChanged = notifyRoles;
+    try {
+      const res = await deploy([{ type: 'role', id: 'sales_rep' }]);
+      expect(res.statusCode).toBe(500);
+      expect(reindex).toHaveBeenCalledWith('account');
+      expect(notifyRoles).toHaveBeenCalledOnce();
+      expect((await production.users.getRole('sales_rep'))?.permissions.fields?.account?.description).toBe('none');
+      expect(production.users.fieldsHiddenFromSomeRole('account')).toContain('description');
+    } finally {
+      reindex.mockRestore();
+      production.users.onRolesChanged = originalNotify;
+      await production.users.upsertRole(productionRole);
+      await call('sandbox', 'PUT', '/api/roles/sales_rep', {
+        name: rep.name,
+        description: rep.description,
+        permissions: rep.permissions,
+      });
+    }
+  });
+
+  it('explains that the message bus may be unavailable when deployment cannot acquire its lock', async () => {
+    const exclusive = vi.spyOn(production.bus, 'exclusively').mockResolvedValue(false);
+    try {
+      const res = await deploy([{ type: 'role', id: 'sales_rep' }]);
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error.message).toContain('the message bus is unavailable');
+      expect(res.json().error.message).toContain('Try again shortly');
+    } finally {
+      exclusive.mockRestore();
+    }
+  });
+
   it('deploys reports, dashboards and apps, which depend on each other', async () => {
     const ok = async (res: Promise<LightMyRequestResponse>) => {
       const r = await res;
@@ -636,7 +681,7 @@ describe('deploying from a sandbox', () => {
       const by = await principal(production, 'admin');
       const internals = production.records as unknown as { validateReferences: (...args: unknown[]) => Promise<void> };
       const validate = internals.validateReferences.bind(production.records);
-      const delayedWrite = async (write: () => Promise<unknown>, remove: () => Promise<LightMyRequestResponse>) => {
+      const delayedWrite = async (write: () => Promise<unknown>, change: () => Promise<unknown>) => {
         let release!: () => void;
         let entered!: () => void;
         const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -649,7 +694,7 @@ describe('deploying from a sandbox', () => {
         const writing = write();
         try {
           await ready;
-          await ok(remove());
+          await change();
         } finally {
           release();
           spy.mockRestore();
@@ -660,7 +705,7 @@ describe('deploying from a sandbox', () => {
       await ok(call('admin', 'POST', '/api/objects', { label: 'Stale Object', pluralLabel: 'Stale Objects' }));
       await delayedWrite(
         () => production.records.create(by, 'stale_object', { name: 'Too late' }),
-        () => run([], [{ type: 'object', id: 'stale_object' }]),
+        () => ok(run([], [{ type: 'object', id: 'stale_object' }])),
       );
       expect(await production.db.get('SELECT id FROM records WHERE object_api_name = ?', ['stale_object'])).toBeUndefined();
 
@@ -671,9 +716,18 @@ describe('deploying from a sandbox', () => {
       const record = await production.records.create(by, 'stale_field_object', { name: 'Existing' });
       await delayedWrite(
         () => production.records.update(by, 'stale_field_object', record.id, { stale_code: 'Too late' }),
-        () => undo(deployment.id),
+        () => ok(undo(deployment.id)),
       );
       expect((await production.records.getRaw(record.id))!.fields.stale_code).toBeUndefined();
+
+      await production.metadata.createCustomObject({ label: 'Stale Revision', apiName: 'stale_revision_object' });
+      await production.metadata.addField('stale_revision_object', { apiName: 'revision_code', label: 'Revision Code', type: 'text' });
+      const revisionRecord = await production.records.create(by, 'stale_revision_object', { name: 'Existing' });
+      await delayedWrite(
+        () => production.records.update(by, 'stale_revision_object', revisionRecord.id, { revision_code: 'Too late' }),
+        () => production.metadata.updateField('stale_revision_object', 'revision_code', { label: 'Revised Code' }),
+      );
+      expect((await production.records.getRaw(revisionRecord.id))!.fields.revision_code).toBeUndefined();
     });
 
     it('refuses deletions that break other components, and undoing what changed since', async () => {

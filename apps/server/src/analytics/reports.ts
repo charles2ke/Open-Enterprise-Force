@@ -1,5 +1,6 @@
 import {
   type ChartType,
+  CURRENCY_DOCUMENTS,
   CURRENCY_FIELD,
   type DashboardDef,
   type DashboardWidget,
@@ -131,7 +132,15 @@ export class AnalyticsService {
     if (currencyDoc) {
       const documentDef = this.metadata.require(currencyDoc);
       this.assertVisible(principal, documentDef, this.metadata.field(currencyDoc, CURRENCY_FIELD)!);
+      const dateName = CURRENCY_DOCUMENTS[currencyDoc]?.date;
+      const dateField = dateName ? this.metadata.field(currencyDoc, dateName) : undefined;
+      if (dateField) this.assertVisible(principal, documentDef, dateField);
       if (currencyDoc !== object) {
+        const parentField = this.metadata.field(object, currencyDoc);
+        if (!parentField || parentField.type !== 'lookup' || parentField.referenceTo !== currencyDoc) {
+          throw badRequest(`${def.label} must have a lookup to ${documentDef.label} to aggregate currency amounts`);
+        }
+        this.assertVisible(principal, def, parentField);
         const parentScope = (await this.records.accessScope(principal, documentDef, db)).read;
         const parentAccess = parentScope.sql === '1 = 1' ? '1 = 1' : parentScope.sql.replaceAll('records.', 'parent.');
         aggregateWhere = `${aggregateWhere} AND EXISTS (SELECT 1 FROM records parent WHERE parent.object_api_name = ? AND parent.id = ${jsonText(db, currencyDoc, 'records.data')} AND ${parentAccess})`;

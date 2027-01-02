@@ -93,7 +93,7 @@ describe('record currency enrichment permissions', () => {
     expect(deferredLabelLimit.rows.map((row) => row.label)).toEqual(['Alpha invoice', 'Zulu invoice']);
   });
 
-  it('uses the document date before field redaction for document and line rates', async () => {
+  it('omits rate enrichment and blocks converted aggregates when the document date is hidden', async () => {
     const dateRestricted: Principal = {
       ...admin,
       permissions: {
@@ -110,9 +110,30 @@ describe('record currency enrichment permissions', () => {
     });
 
     expect(document.fields).not.toHaveProperty('invoice_date');
-    expect(document.currency).toEqual({ code: 'EUR', rate: 1.2 });
-    expect(listed.records[0]!.currency).toEqual({ code: 'EUR', rate: 1.2 });
-    expect(invoiceLine.currency).toEqual({ code: 'EUR', rate: 1.2 });
+    expect(document.currency).toBeUndefined();
+    expect(listed.records[0]!.currency).toBeUndefined();
+    expect(invoiceLine.currency).toBeUndefined();
+    await expect(s.analytics.aggregate(dateRestricted, 'invoice', {
+      metric: { fn: 'sum', field: 'total' },
+    })).rejects.toMatchObject({ status: 403 });
+    await expect(s.analytics.aggregate(dateRestricted, 'invoice_line', {
+      metric: { fn: 'sum', field: 'unit_price' },
+    })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('blocks line aggregates when the document lookup is hidden', async () => {
+    const restricted: Principal = {
+      ...admin,
+      permissions: {
+        ...admin.permissions!,
+        setup: false,
+        fields: { ...admin.permissions!.fields, invoice_line: { ...admin.permissions!.fields?.invoice_line, invoice: 'none' } },
+      },
+    };
+
+    await expect(s.analytics.aggregate(restricted, 'invoice_line', {
+      metric: { fn: 'sum', field: 'unit_price' },
+    })).rejects.toMatchObject({ status: 403 });
   });
 
   it('does not enrich a line from a parent the principal cannot read', async () => {

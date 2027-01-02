@@ -171,12 +171,6 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
     for (const object of objects) if (metadata.get(object)) await records.reindexSearch(object);
   };
   const currency = new CurrencyService(db, metadata, users);
-  currency.recalculate = async (objects) => {
-    for (const object of objects) await records.recalculateObject(object, { propagateRollups: true });
-    // The metadata load announces rate changes before recalculation; announce again once stored roll-ups are current.
-    realtime.metadataChanged();
-    bus.publish({ kind: 'config' });
-  };
   const executor = new ActionExecutor(records, metadata, users, notifications, jobs);
   if (opts.fetchImpl) executor.fetchImpl = opts.fetchImpl;
   const automations = new AutomationService(db, metadata, executor, events);
@@ -241,7 +235,14 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   const hr = new HrService(metadata, records);
   const finance = new FinanceService(metadata, records);
   // Registers itself on the event bus.
-  new OperationsSync(metadata, records, automations, events);
+  const operations = new OperationsSync(metadata, records, automations, events);
+  currency.recalculate = async (objects) => {
+    for (const object of objects) await records.recalculateObject(object, { propagateRollups: true });
+    await operations.reconcilePaymentStatuses();
+    // The metadata load announces rate changes before recalculation; announce again once stored roll-ups are current.
+    realtime.metadataChanged();
+    bus.publish({ kind: 'config' });
+  };
   // After the automations, which fill in dates and statuses of the documents it posts.
   const posting = new PostingService(db, metadata, users, sharing, records, notifications, events);
   const forms = new FormsService(metadata, records);

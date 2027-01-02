@@ -7,6 +7,7 @@ import { type RecordService, same } from '../platform/records.ts';
 /** The status a document returns to once no payment is applied to it. */
 const UNPAID_STATUS = { invoice: 'Sent', vendor_bill: 'Approved' } as const;
 const PAYMENT_STATUSES = ['Paid', 'Partially Paid'];
+const RECONCILABLE_STATUSES = ['Sent', 'Approved', ...PAYMENT_STATUSES];
 /** Stock movement fields that change stock on hand. */
 const STOCK_FIELDS = ['quantity_change', 'inventory_item'];
 
@@ -46,15 +47,45 @@ export class OperationsSync {
 
   /** Re-evaluates the invoice or vendor bill a payment was deleted from or moved off; void documents stay void. */
   private async reconcilePayment(e: RecordChangeEvent): Promise<void> {
-    for (const [object, unpaid] of Object.entries(UNPAID_STATUS)) {
+    for (const object of Object.keys(UNPAID_STATUS) as (keyof typeof UNPAID_STATUS)[]) {
       const id = e.previous?.fields[object];
       if (typeof id !== 'string' || (e.type === 'updated' && id === e.record.fields[object]) || !this.standard(object)) continue;
-      const doc = await this.records.getRaw(id);
-      const status = doc?.fields.status;
-      if (!doc || doc.object !== object || typeof status !== 'string' || !PAYMENT_STATUSES.includes(status)) continue;
-      const next = !(Number(doc.fields.amount_paid) > 0) ? unpaid : Number(doc.fields.balance_due) > 0 ? 'Partially Paid' : 'Paid';
-      if (next !== status) await this.records.update(this.actor(e), object, id, { status: next });
+      await this.reconcileDocument(this.actor(e), object, id, PAYMENT_STATUSES);
     }
+  }
+
+  /** Reconciles payment-derived statuses after currency-rate roll-ups are refreshed without record events. */
+  async reconcilePaymentStatuses(): Promise<void> {
+    const actor = systemPrincipal('Operations', 'automation');
+    for (const object of Object.keys(UNPAID_STATUS) as (keyof typeof UNPAID_STATUS)[]) {
+      if (!this.standard(object)) continue;
+      const ids: string[] = [];
+      for (let page = 1; ; page++) {
+        const result = await this.records.query(actor, object, {
+          page,
+          pageSize: 500,
+          sort: { field: 'id', dir: 'asc' },
+        });
+        ids.push(...result.records.map((doc) => doc.id));
+        if (page * result.pageSize >= result.total) break;
+      }
+      for (const id of ids) await this.reconcileDocument(actor, object, id, RECONCILABLE_STATUSES);
+    }
+  }
+
+  private async reconcileDocument(
+    actor: Principal,
+    object: keyof typeof UNPAID_STATUS,
+    id: string,
+    eligibleStatuses: string[],
+  ): Promise<void> {
+    const doc = await this.records.getRaw(id);
+    const status = doc?.fields.status;
+    if (!doc || doc.object !== object || typeof status !== 'string' || !eligibleStatuses.includes(status)) return;
+    const next = !(Number(doc.fields.amount_paid) > 0)
+      ? UNPAID_STATUS[object]
+      : Number(doc.fields.balance_due) > 0 ? 'Partially Paid' : 'Paid';
+    if (next !== status) await this.records.update(actor, object, id, { status: next });
   }
 
   /** Refreshes the last movement of every item a stock movement changed, and checks their stock again. */
