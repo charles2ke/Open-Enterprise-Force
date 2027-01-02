@@ -72,7 +72,7 @@ export class OperationsSync {
         ids.push(...result.records.map((doc) => doc.id));
         if (page * result.pageSize >= result.total) break;
       }
-      for (const id of ids) await this.reconcileDocument(actor, object, id, RECONCILABLE_STATUSES, true);
+      for (const id of ids) await this.reconcileDocument(actor, object, id, RECONCILABLE_STATUSES);
     }
   }
 
@@ -81,7 +81,6 @@ export class OperationsSync {
     object: keyof typeof UNPAID_STATUS,
     id: string,
     eligibleStatuses: string[],
-    guardSnapshot = false,
   ): Promise<void> {
     for (;;) {
       const doc = await this.records.getRaw(id);
@@ -92,7 +91,7 @@ export class OperationsSync {
         : Number(doc.fields.balance_due) > 0 ? 'Partially Paid' : 'Paid';
       if (next === status) return;
       try {
-        await this.records.update(actor, object, id, { status: next }, guardSnapshot ? {
+        await this.records.update(actor, object, id, { status: next }, {
           expectedUpdatedAt: doc.updatedAt,
           beforeUpdate: async (tx) => {
             const current = await this.records.getRaw(id, tx);
@@ -101,14 +100,14 @@ export class OperationsSync {
               throw new PaymentSnapshotChanged();
             }
           },
-        } : {});
+        });
         return;
       } catch (err) {
-        if (guardSnapshot && err instanceof AppError && err.code === 'not_found') {
+        if (err instanceof AppError && err.code === 'not_found') {
           const current = await this.records.getRaw(id);
           if (!current || current.object !== object) return;
         }
-        if (!guardSnapshot || !(err instanceof PaymentSnapshotChanged || (err instanceof AppError && err.code === 'edit_conflict'))) throw err;
+        if (!(err instanceof PaymentSnapshotChanged || (err instanceof AppError && err.code === 'edit_conflict'))) throw err;
       }
     }
   }

@@ -39,6 +39,37 @@ async function exercisePayments(s: Services): Promise<void> {
 }
 
 describe('payment status for void documents', () => {
+  it('preserves a concurrent void when a deleted payment triggers reconciliation', async () => {
+    const s = await createTestServices();
+    try {
+      const admin = await principal(s, 'admin');
+      const account = (await s.records.query(admin, 'account', { pageSize: 1 })).records[0]!;
+      const invoice = await s.records.create(admin, 'invoice', {
+        name: 'INV-DELETE-RACE', account: account.id, invoice_date: '2025-01-01', status: 'Sent',
+      });
+      await s.records.create(admin, 'invoice_line', { name: 'Line', invoice: invoice.id, quantity: 1, unit_price: 100 });
+      const payment = await s.records.create(admin, 'payment', {
+        name: 'PAY-DELETE-RACE', direction: 'Incoming', invoice: invoice.id, amount: 100, payment_date: '2025-01-02',
+      });
+      expect((await s.records.get(admin, 'invoice', invoice.id)).fields.status).toBe('Paid');
+
+      const update = s.records.update.bind(s.records);
+      let raced = false;
+      vi.spyOn(s.records, 'update').mockImplementation(async (actor, object, id, fields, opts) => {
+        if (!raced && object === 'invoice' && id === invoice.id && fields.status === 'Sent') {
+          raced = true;
+          await update(admin, 'invoice', id, { status: 'Void' });
+        }
+        return update(actor, object, id, fields, opts);
+      });
+      await s.records.delete(admin, 'payment', payment.id);
+      expect(raced).toBe(true);
+      expect((await s.records.get(admin, 'invoice', invoice.id)).fields.status).toBe('Void');
+    } finally {
+      await s.close();
+    }
+  });
+
   it('rechecks concurrent status and roll-up changes before applying a rate-driven status', async () => {
     const s = await createTestServices();
     try {
