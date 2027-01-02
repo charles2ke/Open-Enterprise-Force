@@ -1,5 +1,5 @@
 import type { RealtimeServerMessage } from '@titoforce/shared';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RealtimeConnection } from '../src/platform/realtime.ts';
 import type { Services } from '../src/services.ts';
 import { createTestServices, demoUser, principal } from './helpers.ts';
@@ -7,7 +7,10 @@ import { createTestServices, demoUser, principal } from './helpers.ts';
 describe('currency rate realtime updates', () => {
   let services: Services | undefined;
 
-  afterAll(async () => services?.close());
+  afterEach(async () => {
+    await services?.close();
+    services = undefined;
+  });
 
   it('announces stored roll-ups again after rate recalculation completes', async () => {
     services = await createTestServices();
