@@ -1,5 +1,7 @@
 # titoForce - Open Enterprise Work Platform 
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 **An open-source, agentic CRM, ERP and work platform.** Sales, service, marketing, operations (orders, inventory,
 purchasing and accounting), work management and HR run on one metadata-driven core. AI agents work through the same
 permissions, approvals and audit trail as people.
