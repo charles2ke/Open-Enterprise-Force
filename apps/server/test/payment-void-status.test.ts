@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import type { CrmRecord } from '@titoforce/shared';
+import { describe, expect, it, vi } from 'vitest';
 import { paymentAutomation, upgradePaymentAutomations } from '../src/seed/payment-status.ts';
 import { createServices, type Services } from '../src/services.ts';
 import { createTestServices, principal } from './helpers.ts';
@@ -38,6 +39,57 @@ async function exercisePayments(s: Services): Promise<void> {
 }
 
 describe('payment status for void documents', () => {
+  it('rechecks concurrent status and roll-up changes before applying a rate-driven status', async () => {
+    const s = await createTestServices();
+    try {
+      const admin = await principal(s, 'admin');
+      const account = (await s.records.query(admin, 'account', { pageSize: 1 })).records[0]!;
+      await s.currency.configure({ add: [{ currency: 'EUR', rate: 1.2 }] });
+      const invoices: CrmRecord[] = [];
+      const payments: CrmRecord[] = [];
+      for (const suffix of ['DRAFT', 'VOID', 'AMOUNT']) {
+        const invoice = await s.records.create(admin, 'invoice', {
+          name: `INV-RACE-${suffix}`, account: account.id, invoice_date: '2025-01-01', currency_code: 'EUR', status: 'Sent',
+        });
+        await s.records.create(admin, 'invoice_line', { name: 'Line', invoice: invoice.id, quantity: 1, unit_price: 100 });
+        const payment = await s.records.create(admin, 'payment', {
+          name: `PAY-RACE-${suffix}`, direction: 'Incoming', invoice: invoice.id, amount: 120,
+          currency_code: 'USD', payment_date: '2025-01-02',
+        });
+        invoices.push(invoice);
+        payments.push(payment);
+      }
+
+      const update = s.records.update.bind(s.records);
+      const raced = new Set<string>();
+      vi.spyOn(s.records, 'update').mockImplementation(async (actor, object, id, fields, opts) => {
+        const index = invoices.findIndex((invoice) => invoice.id === id);
+        if (object === 'invoice' && fields.status === 'Partially Paid' && index !== -1 && !raced.has(id)) {
+          raced.add(id);
+          if (index < 2) await update(admin, 'invoice', id, { status: index === 0 ? 'Draft' : 'Void' });
+          else {
+            const before = await s.records.getRaw(id);
+            await update(admin, 'payment', payments[index]!.id, { amount: 180 }, { silent: true });
+            expect((await s.records.getRaw(id))!.updatedAt).toBe(before!.updatedAt);
+          }
+        }
+        return update(actor, object, id, fields, opts);
+      });
+
+      await s.currency.setRate({ currency: 'EUR', startDate: '2025-01-02', rate: 1.5 });
+
+      expect(raced.size).toBe(3);
+      expect((await s.records.get(admin, 'invoice', invoices[0]!.id)).fields.status).toBe('Draft');
+      expect((await s.records.get(admin, 'invoice', invoices[1]!.id)).fields.status).toBe('Void');
+      const corrected = await s.records.get(admin, 'invoice', invoices[2]!.id);
+      expect(corrected.fields.amount_paid).toBe(120);
+      expect(corrected.fields.balance_due).toBe(-20);
+      expect(corrected.fields.status).toBe('Paid');
+    } finally {
+      await s.close();
+    }
+  });
+
   it('reconciles paid invoice and bill statuses after a rate change but preserves Draft and Void', async () => {
     const s = await createTestServices();
     try {

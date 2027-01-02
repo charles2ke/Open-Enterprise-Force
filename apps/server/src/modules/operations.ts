@@ -3,11 +3,14 @@ import type { EventBus, RecordChangeEvent } from '../platform/events.ts';
 import type { MetadataService } from '../platform/metadata.ts';
 import { type Principal, systemPrincipal } from '../platform/principal.ts';
 import { type RecordService, same } from '../platform/records.ts';
+import { AppError } from '../util.ts';
 
 /** The status a document returns to once no payment is applied to it. */
 const UNPAID_STATUS = { invoice: 'Sent', vendor_bill: 'Approved' } as const;
 const PAYMENT_STATUSES = ['Paid', 'Partially Paid'];
 const RECONCILABLE_STATUSES = ['Sent', 'Approved', ...PAYMENT_STATUSES];
+const PAYMENT_SNAPSHOT_FIELDS = ['status', 'amount_paid', 'balance_due'] as const;
+class PaymentSnapshotChanged extends Error {}
 /** Stock movement fields that change stock on hand. */
 const STOCK_FIELDS = ['quantity_change', 'inventory_item'];
 
@@ -69,7 +72,7 @@ export class OperationsSync {
         ids.push(...result.records.map((doc) => doc.id));
         if (page * result.pageSize >= result.total) break;
       }
-      for (const id of ids) await this.reconcileDocument(actor, object, id, RECONCILABLE_STATUSES);
+      for (const id of ids) await this.reconcileDocument(actor, object, id, RECONCILABLE_STATUSES, true);
     }
   }
 
@@ -78,14 +81,36 @@ export class OperationsSync {
     object: keyof typeof UNPAID_STATUS,
     id: string,
     eligibleStatuses: string[],
+    guardSnapshot = false,
   ): Promise<void> {
-    const doc = await this.records.getRaw(id);
-    const status = doc?.fields.status;
-    if (!doc || doc.object !== object || typeof status !== 'string' || !eligibleStatuses.includes(status)) return;
-    const next = !(Number(doc.fields.amount_paid) > 0)
-      ? UNPAID_STATUS[object]
-      : Number(doc.fields.balance_due) > 0 ? 'Partially Paid' : 'Paid';
-    if (next !== status) await this.records.update(actor, object, id, { status: next });
+    for (;;) {
+      const doc = await this.records.getRaw(id);
+      const status = doc?.fields.status;
+      if (!doc || doc.object !== object || typeof status !== 'string' || !eligibleStatuses.includes(status)) return;
+      const next = !(Number(doc.fields.amount_paid) > 0)
+        ? UNPAID_STATUS[object]
+        : Number(doc.fields.balance_due) > 0 ? 'Partially Paid' : 'Paid';
+      if (next === status) return;
+      try {
+        await this.records.update(actor, object, id, { status: next }, guardSnapshot ? {
+          expectedUpdatedAt: doc.updatedAt,
+          beforeUpdate: async (tx) => {
+            const current = await this.records.getRaw(id, tx);
+            if (!current || current.object !== object ||
+              PAYMENT_SNAPSHOT_FIELDS.some((field) => !same(current.fields[field], doc.fields[field]))) {
+              throw new PaymentSnapshotChanged();
+            }
+          },
+        } : {});
+        return;
+      } catch (err) {
+        if (guardSnapshot && err instanceof AppError && err.code === 'not_found') {
+          const current = await this.records.getRaw(id);
+          if (!current || current.object !== object) return;
+        }
+        if (!guardSnapshot || !(err instanceof PaymentSnapshotChanged || (err instanceof AppError && err.code === 'edit_conflict'))) throw err;
+      }
+    }
   }
 
   /** Refreshes the last movement of every item a stock movement changed, and checks their stock again. */
