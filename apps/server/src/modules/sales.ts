@@ -1,7 +1,7 @@
 import type { CrmRecord, FilterGroup, RecordData, RefMap } from '@titoforce/shared';
 import { type Db, parseJson } from '../db/database.ts';
 import type { MetadataService } from '../platform/metadata.ts';
-import { fieldAccessOf, type Principal, systemPrincipal } from '../platform/principal.ts';
+import { fieldAccessOf, type Principal } from '../platform/principal.ts';
 import type { RecordService } from '../platform/records.ts';
 import { addDays, conflict, isoDate, newId, nowIso } from '../util.ts';
 
@@ -140,26 +140,34 @@ export class SalesService {
         );
         created.push(opportunity);
       }
-      await track(this.db);
+      const conversion = this.pick('lead', { status: 'Converted', converted_account: account.id, converted_contact: contact.id, converted_opportunity: opportunity?.id });
       await this.records.update(
         principal,
         'lead',
         lead.id,
-        this.pick('lead', { status: 'Converted', converted_account: account.id, converted_contact: contact.id, converted_opportunity: opportunity?.id }),
+        conversion,
+        {
+          expectedUpdatedAt: lead.updatedAt,
+          beforeUpdate: async (tx) => {
+            await track(tx);
+            const latest = await this.records.getRaw(lead.id, tx);
+            if (!latest || String(latest.fields.status ?? '').toLowerCase() === 'converted') throw conflict('This lead has already been converted');
+          },
+        },
       );
+      await this.db.run('DELETE FROM lead_conversion_claims WHERE lead_id = ? AND token = ?', [leadId, claim]);
       return { account, contact, opportunity, reusedAccount };
     } catch (err) {
-      // Best-effort compensation: remove records created before the failure.
-      for (const rec of created.reverse()) await this.records.delete(systemPrincipal(), rec.object, rec.id).catch(() => undefined);
+      // Partial records may have been edited or referenced, so leave them and their claim for recovery.
+      await this.db.run('DELETE FROM lead_conversion_claims WHERE lead_id = ? AND token = ? AND (created IS NULL OR created = ?)', [leadId, claim, '[]']);
+      await this.db.run('UPDATE lead_conversion_claims SET claimed_at = NULL WHERE lead_id = ? AND token = ?', [leadId, claim]);
       throw err;
-    } finally {
-      await this.db.run('DELETE FROM lead_conversion_claims WHERE lead_id = ? AND token = ?', [leadId, claim]);
     }
   }
 
   /**
    * Reserves the lead for one conversion and returns its token. A claim that has not moved for a while belongs to a
-   * server that stopped: what it created is removed first, unless the lead was converted after all.
+   * server that stopped. Preserve its partial records if they still exist: they may have been edited or referenced.
    */
   private async claimLead(leadId: string): Promise<string> {
     const token = newId('cnv');
@@ -169,7 +177,7 @@ export class SalesService {
       leadId,
       new Date(Date.now() - STALE_CLAIM_MS).toISOString(),
     ]);
-    // Only one caller takes over, and a conversion that is alive after all finds its token gone and undoes itself.
+    // Only one caller takes over, and an old conversion cannot finish after its token has changed.
     const taken =
       stale &&
       (await this.db.run(
@@ -186,9 +194,11 @@ export class SalesService {
     try {
       const lead = await this.records.getRaw(leadId);
       if (String(lead?.fields.status ?? '').toLowerCase() !== 'converted') {
-        for (const id of parseJson<string[]>(stale.created, []).reverse()) {
+        const ids = parseJson<unknown>(stale.created, stale.created == null ? [] : null);
+        if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw conflict('A previous conversion has an invalid recovery list');
+        for (const id of ids) {
           const record = await this.records.getRaw(id);
-          if (record) await this.records.delete(systemPrincipal(), record.object, record.id);
+          if (record) throw conflict('A previous conversion left records that must be reviewed before retrying');
         }
       }
       await this.db.run('UPDATE lead_conversion_claims SET created = NULL WHERE lead_id = ? AND token = ?', [leadId, token]);

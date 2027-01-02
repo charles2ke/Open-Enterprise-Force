@@ -52,7 +52,12 @@ export function fieldSecurityProblems(objects: Iterable<ObjectDef>, perms: RoleP
           const currencyObject = document && byName.get(document);
           if (!currencyObject || currencyObject.isCustom) continue;
           const currency = field(currencyObject, CURRENCY_FIELD);
-          if (currency && !currency.isCustom) sources.push([currencyObject, CURRENCY_FIELD]);
+          if (currency && !currency.isCustom) {
+            sources.push([currencyObject, CURRENCY_FIELD]);
+            // Both rates use the source document's date, not the target document's date.
+            if (object === r.childObject) sources.push([currencyObject, CURRENCY_DOCUMENTS[document!]?.date ?? undefined]);
+            if (object !== document) sources.push([amountObject, document]);
+          }
         }
       }
       for (const [o, id] of sources) {

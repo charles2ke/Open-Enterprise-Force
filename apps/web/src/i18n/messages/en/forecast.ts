@@ -2,6 +2,7 @@ import { plural } from '../../plural.ts';
 
 export default {
   title: 'Sales forecast',
+  unavailable: 'The forecast is unavailable because an opportunity’s currency is hidden or an exchange rate is missing.',
   /** {objects}: the opportunity object's plural label (e.g. "Opportunities"), at the start of the sentence. */
   subtitle: plural({
     one: '{objects} closing in the next {count} month (from the start of this month).',

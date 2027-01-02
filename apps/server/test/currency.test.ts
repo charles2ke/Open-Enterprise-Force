@@ -1,4 +1,4 @@
-import type { CrmRecord, RecordData } from '@titoforce/shared';
+import { type CrmRecord, type RecordData, renderTemplate } from '@titoforce/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import type { Principal } from '../src/platform/principal.ts';
@@ -51,6 +51,36 @@ const pay = (inv: CrmRecord, amount: number, payment_date: string, fields: Recor
   s.records.create(benjamin, 'payment', { name: `PAY ${amount}`, direction: 'Incoming', invoice: inv.id, amount, payment_date, ...fields });
 
 describe('several currencies', () => {
+  it('updates only managed notifications when the corporate currency changes and several currencies are enabled', async () => {
+    const isolated = await createTestServices();
+    try {
+      const body = async (name: string) => {
+        const action = (await isolated.automations.list()).find((a) => a.name === name)!.actions[0]!;
+        if (action.type !== 'notify' || !action.body) throw new Error('Expected a notification body');
+        return action.body;
+      };
+      await isolated.currency.configure({ corporate: 'EUR' });
+      expect(renderTemplate(await body('Celebrate won deals'), { owner: { name: 'Owner' }, record: { name: 'Deal', amount: 100 } })).toContain('EUR 100');
+      const invoice = (await isolated.automations.list()).find((a) => a.name === 'Invoice paid')!;
+      const action = invoice.actions[0]!;
+      if (action.type !== 'notify') throw new Error('Expected a notification');
+      const custom = `${action.body} Custom text`;
+      await isolated.automations.update(invoice.id, { actions: [{ ...action, body: custom }] });
+
+      await isolated.currency.configure({ corporate: 'GBP' });
+      expect(renderTemplate(await body('Celebrate won deals'), { owner: { name: 'Owner' }, record: { name: 'Deal', amount: 100 } })).toContain('GBP 100');
+      expect(await body('Invoice paid')).toBe(custom);
+
+      await isolated.currency.configure({ add: [{ currency: 'EUR', rate: 1.1 }] });
+      const managed = await body('Celebrate won deals');
+      expect(renderTemplate(managed, { owner: { name: 'Owner' }, record: { name: 'Deal', amount: 100, currency_code: 'EUR' } })).toContain('EUR 100');
+      expect(renderTemplate(managed, { owner: { name: 'Owner' }, record: { name: 'Deal', amount: 100 } })).toContain('GBP 100');
+      expect(await body('Invoice paid')).toBe(custom);
+    } finally {
+      await isolated.close();
+    }
+  });
+
   it('changes nothing about existing records when turned on', async () => {
     const data = () => s.db.all("SELECT id, name, data, updated_at FROM records ORDER BY id");
     const recalculate = async () => {

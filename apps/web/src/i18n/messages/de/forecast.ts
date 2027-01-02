@@ -2,6 +2,7 @@ import type { Translation } from '../../index.ts';
 
 export default {
   title: 'Umsatzprognose',
+  unavailable: 'Die Prognose ist nicht verfügbar, weil die Währung einer Opportunity ausgeblendet ist oder ein Wechselkurs fehlt.',
   subtitle: {
     one: '{objects} mit Abschluss im nächsten {count} Monat (ab Beginn dieses Monats).',
     other: '{objects} mit Abschluss in den nächsten {count} Monaten (ab Beginn dieses Monats).',

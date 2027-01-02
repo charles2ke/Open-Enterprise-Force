@@ -695,6 +695,8 @@ export async function applyDeployment(production: Services, plan: DeploymentPlan
 
       await staged.metadata.load();
       staged.automations.invalidate();
+      const beforeRemoval = plan.deletions.length ? await snapshot(tx) : null;
+      const viewsBeforeRemoval = plan.deletions.length ? await tx.all<Row>('SELECT * FROM list_views ORDER BY id') : [];
       await remove(plan.deletions.filter((d) => d.type !== 'joined_table'));
       let labels: Promise<Set<string>> | null = null;
       const knownLabels = () => (labels ??= staged.translations.texts().then((texts) => new Set(texts.map((t) => t.key))));
@@ -710,8 +712,36 @@ export async function applyDeployment(production: Services, plan: DeploymentPlan
       const result = await snapshot(tx);
       const viewsAfter = await tx.all<Row>('SELECT * FROM list_views ORDER BY id');
       if (errorsBefore) await assertNothingBroken(staged, errorsBefore, result);
+      const selectedDeletions = new Set(plan.deletions.map((d) => keyOf(d.type, d.id)));
+      if (beforeRemoval) {
+        const remainingViews = new Set(viewsAfter.map((v) => String(v.id)));
+        const deletedView = viewsBeforeRemoval.find((v) => !remainingViews.has(String(v.id)));
+        if (deletedView) throw conflict(`List view "${String(deletedView.name)}" would also be deleted; remove it in Setup first`);
+        for (const [key, item] of beforeRemoval) {
+          const after = result.get(key);
+          if (selectedDeletions.has(key)) continue;
+          if (item.type === 'translation' && [...item.parts!.keys()].some((name) => !after?.parts?.has(name))) {
+            throw conflict(`Translations "${item.label}" would lose labels; remove them in Setup first or select the language for deletion`);
+          }
+          if (item.type === 'role' && after && fingerprint(item) !== fingerprint(after)) {
+            throw conflict(`Role "${item.label}" would lose settings; update it in Setup first`);
+          }
+        }
+      }
+      const deployedKeys = new Set(changes.map(({ item }) => keyOf(item.type, item.id)));
+      for (const key of deployedKeys) {
+        if (!result.has(key)) throw conflict('A selected component would also be deleted by this deployment');
+      }
+      for (const [key, item] of new Map<string, DeployItem>([...target, ...(beforeRemoval ?? [])])) {
+        if (!result.has(key) && !selectedDeletions.has(key)) {
+          throw conflict(`${TYPE_NAMES[item.type]} "${item.label}" would also be deleted; select it for deletion first`);
+        }
+      }
       return {
-        components: [...changes.map((c) => ({ ...describe(c.item), action: 'deploy' as const })), ...plan.deletions.map((d) => ({ ...d, action: 'delete' as const }))],
+        components: [
+          ...changes.map((c) => ({ ...describe(c.item), action: 'deploy' as const })),
+          ...plan.deletions.map((d) => ({ ...d, action: 'delete' as const })),
+        ],
         undo: changesBetween(target, result, views, viewsAfter),
       };
     });

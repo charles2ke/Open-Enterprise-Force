@@ -406,10 +406,68 @@ describe('deploying from a sandbox', () => {
       const automation = await ok(
         call('admin', 'POST', '/api/automations', { name: 'Old automation', object: 'old_thing', trigger: { type: 'created' }, conditions: null, actions: [{ type: 'update_record', fields: { name: 'x' } }], active: true }),
       );
-      await ok(call('admin', 'POST', '/api/views', { object: 'old_thing', name: 'My old things', shared: true, columns: ['name'], filters: null, sort: null, type: 'list' }));
+      const view = await ok(call('admin', 'POST', '/api/views', { object: 'old_thing', name: 'My old things', shared: true, columns: ['name'], filters: null, sort: null, type: 'list' }));
       const listed = await compare();
       expect(find(listed, 'object', 'old_thing')!.status).toBe('production_only');
       expect(find(listed, 'field', 'account.legacy_code')).toMatchObject({ status: 'production_only', label: 'Legacy Code', objectLabel: 'Account' });
+      const withView = await run([], [{ type: 'object', id: 'old_thing' }]);
+      expect(withView.statusCode).toBe(409);
+      expect(withView.json().error.message).toContain('List view "My old things"');
+      expect(await production.db.get('SELECT id FROM automations WHERE id = ?', [automation.id])).toBeDefined();
+      await ok(call('admin', 'DELETE', `/api/views/${view.id}`));
+
+      const withAutomation = await run([], [{ type: 'object', id: 'old_thing' }]);
+      expect(withAutomation.statusCode).toBe(409);
+      expect(withAutomation.json().error.message).toContain('Automation "Old automation" would also be deleted');
+      expect(await production.db.get('SELECT id FROM automations WHERE id = ?', [automation.id])).toBeDefined();
+
+      const implicit: PageLayoutDef = (await call('admin', 'GET', '/api/objects/old_thing/layouts')).json().layouts[0];
+      const layout = await ok(call('admin', 'PUT', '/api/objects/old_thing/layouts/default', {
+        name: implicit.name, isDefault: true, highlights: implicit.highlights, sections: implicit.sections,
+        relatedLists: implicit.relatedLists, roleIds: [],
+      }));
+      const withLayout = await run([], [{ type: 'object', id: 'old_thing' }, { type: 'automation', id: automation.id }]);
+      expect(withLayout.statusCode).toBe(409);
+      expect(withLayout.json().error.message).toContain(`Page layout "${layout.name}" would also be deleted`);
+      expect(await production.db.get('SELECT id FROM page_layouts WHERE id = ?', [layout.id])).toBeDefined();
+
+      const rule = await ok(call('admin', 'POST', '/api/sharing-rules', {
+        object: 'old_thing', name: 'Old sharing', description: '', type: 'owner', ownerRoles: ['sales_manager'],
+        criteria: null, shareWith: ['sales_rep'], access: 'read', active: true,
+      }));
+      const withRule = await run([], [
+        { type: 'object', id: 'old_thing' }, { type: 'automation', id: automation.id }, { type: 'layout', id: layout.id },
+      ]);
+      expect(withRule.statusCode).toBe(409);
+      expect(withRule.json().error.message).toContain('Sharing rule "Old sharing" would also be deleted');
+      expect(await production.db.get('SELECT id FROM sharing_rules WHERE id = ?', [rule.id])).toBeDefined();
+
+      await ok(call('admin', 'PUT', '/api/translations/es', { entries: [
+        { key: 'field.account.legacy_code.label', value: 'Código' },
+        { key: 'object.old_thing.label', value: 'Antiguo' },
+      ] }));
+      const withTranslation = await run([], [{ type: 'field', id: 'account.legacy_code' }]);
+      expect(withTranslation.statusCode).toBe(409);
+      expect(withTranslation.json().error.message).toContain('Translations "es" would lose labels');
+      expect(production.metadata.field('account', 'legacy_code')).toBeDefined();
+      await ok(call('admin', 'PUT', '/api/translations/es', { entries: [
+        { key: 'field.account.legacy_code.label', value: null },
+        { key: 'object.old_thing.label', value: null },
+      ] }));
+
+      const role = (await production.db.get<{ permissions: string }>('SELECT permissions FROM roles WHERE id = ?', ['admin']))!;
+      const permissions = JSON.parse(role.permissions);
+      const fields = permissions.fields ?? {};
+      const withFieldPermission = JSON.stringify({ ...permissions, fields: { ...fields, account: { ...fields.account, legacy_code: 'none' } } });
+      await production.db.run('UPDATE roles SET permissions = ? WHERE id = ?', [withFieldPermission, 'admin']);
+      try {
+        const withPermissions = await run([], [{ type: 'field', id: 'account.legacy_code' }]);
+        expect(withPermissions.statusCode).toBe(409);
+        expect(withPermissions.json().error.message).toContain('Role "');
+        expect((await production.db.get<{ permissions: string }>('SELECT permissions FROM roles WHERE id = ?', ['admin']))!.permissions).toBe(withFieldPermission);
+      } finally {
+        await production.db.run('UPDATE roles SET permissions = ? WHERE id = ?', [role.permissions, 'admin']);
+      }
       const before = await configuration();
       await production.db.run(
         'INSERT INTO automation_runs (id, automation_id, record_id, status, detail, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -419,10 +477,25 @@ describe('deploying from a sandbox', () => {
       expect(historyBefore).toHaveLength(1);
       expect(historyBefore[0]!.automationName).toBe('Production only');
 
-      const res = await run([], [{ type: 'object', id: 'old_thing' }, { type: 'field', id: 'account.legacy_code' }, { type: 'automation', id: productionAutomation }]);
+      const res = await run([], [
+        { type: 'object', id: 'old_thing' },
+        { type: 'field', id: 'account.legacy_code' },
+        { type: 'automation', id: productionAutomation },
+        { type: 'automation', id: automation.id },
+        { type: 'layout', id: layout.id },
+        { type: 'sharing_rule', id: rule.id },
+      ]);
       expect(res.statusCode, res.body).toBe(201);
       const { deployment } = res.json() as { deployment: DeploymentRecord };
-      expect(deployment.components.map((c) => [c.type, c.action])).toEqual([['automation', 'delete'], ['field', 'delete'], ['object', 'delete']]);
+      expect(deployment.components).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'automation', id: productionAutomation, action: 'delete' }),
+        expect.objectContaining({ type: 'field', id: 'account.legacy_code', action: 'delete' }),
+        expect.objectContaining({ type: 'object', id: 'old_thing', action: 'delete' }),
+        expect.objectContaining({ type: 'automation', id: automation.id, action: 'delete' }),
+        expect.objectContaining({ type: 'layout', id: layout.id, action: 'delete' }),
+        expect.objectContaining({ type: 'sharing_rule', id: rule.id, action: 'delete' }),
+      ]));
+      expect((await history())[0]!.components).toEqual(deployment.components);
       expect(production.metadata.get('old_thing')).toBeUndefined();
       expect(production.metadata.require('account').fields.map((f) => f.apiName)).not.toContain('legacy_code');
       expect(await production.db.all('SELECT id FROM automations WHERE id IN (?, ?)', [automation.id, productionAutomation])).toEqual([]);
@@ -440,6 +513,17 @@ describe('deploying from a sandbox', () => {
       expect(last!.components).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'object', id: 'old_thing', action: 'restore' }), expect.objectContaining({ id: automation.id, action: 'restore' })]));
       expect(original).toMatchObject({ id: deployment.id, canUndo: false, undoneBy: 'Alex Morgan' });
       expect((await undo(deployment.id)).statusCode).toBe(409);
+    });
+
+    it('allows deletion of a selected language together with a field whose labels it contains', async () => {
+      await ok(call('admin', 'PUT', '/api/translations/fr', { entries: [{ key: 'field.account.legacy_code.label', value: 'Code' }] }));
+      const { deployment } = await ok(run([], [{ type: 'field', id: 'account.legacy_code' }, { type: 'translation', id: 'fr' }]));
+      expect(deployment.components).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'field', id: 'account.legacy_code', action: 'delete' }),
+        expect.objectContaining({ type: 'translation', id: 'fr', action: 'delete' }),
+      ]));
+      await ok(undo(deployment.id));
+      await ok(call('admin', 'PUT', '/api/translations/fr', { entries: [{ key: 'field.account.legacy_code.label', value: null }] }));
     });
 
     it('undoes additions and changes together', async () => {

@@ -443,6 +443,16 @@ describe('realtime messages', () => {
 });
 
 describe('realtime hub', () => {
+  it('publishes notifications before discovering any peers', async () => {
+    const hub = new RealtimeHub();
+    const publish = vi.fn();
+    hub.publish = publish;
+    const notification = { id: 'ntf_peerless', title: 'Review', body: null, link: null, read: false, createdAt: new Date().toISOString() };
+    hub.notify('usr_recipient', notification);
+    expect(publish).toHaveBeenCalledWith({ kind: 'notification', userId: 'usr_recipient', notification });
+    await hub.close();
+  });
+
   it('publishes record changes before discovering any peers', async () => {
     const hub = new RealtimeHub();
     const publish = vi.fn();

@@ -215,6 +215,7 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
   users.onRolesChanged = () => bus.publish({ kind: 'config' });
   let reloading: Promise<void> | null = null;
   let reloadAgain = false;
+  const pendingSearchReindex = new Set<string>();
   const reloadConfiguration = (): Promise<void> => {
     reloadAgain = !!reloading;
     reloading ??= (async () => {
@@ -222,8 +223,11 @@ export async function buildServices(config: Config, db: Db, opts: ServiceOptions
         reloadAgain = false;
         await metadata.reload();
         automations.invalidate();
-        // The process that changed the roles also updates the search index.
-        await users.refreshFieldRestrictions();
+        for (const object of await users.refreshFieldRestrictions()) pendingSearchReindex.add(object);
+        for (const object of pendingSearchReindex) {
+          if (metadata.get(object)) await records.reindexSearch(object);
+          pendingSearchReindex.delete(object);
+        }
         configurationChanged();
       } while (reloadAgain);
     })()

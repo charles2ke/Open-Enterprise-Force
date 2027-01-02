@@ -141,7 +141,7 @@ describe('sales', () => {
     }
   });
 
-  it('releases the claim and compensates created records when conversion fails', async () => {
+  it('retains the claim and partial records when conversion fails', async () => {
     const lead = await s.records.create(maria, 'lead', { first_name: 'Retry', last_name: 'Lead', company: 'Retry Labs', status: 'Qualified' });
     const create = s.records.create.bind(s.records);
     const spy = vi.spyOn(s.records, 'create').mockImplementation(async (...args) => {
@@ -153,29 +153,56 @@ describe('sales', () => {
     } finally {
       spy.mockRestore();
     }
-    expect((await s.records.query(maria, 'account', { filters: { match: 'all', rules: [{ field: 'name', op: 'eq', value: 'Retry Labs' }] } })).total).toBe(0);
+    const accounts = await s.records.query(maria, 'account', { filters: { match: 'all', rules: [{ field: 'name', op: 'eq', value: 'Retry Labs' }] } });
+    expect(accounts.total).toBe(1);
     expect((await s.records.get(maria, 'lead', lead.id)).fields.status).toBe('Qualified');
+    expect(await s.db.get('SELECT lead_id FROM lead_conversion_claims WHERE lead_id = ?', [lead.id])).toBeDefined();
+    await expect(s.sales.convertLead(maria, lead.id)).rejects.toThrow('previous conversion left records');
+    await s.records.delete(maria, 'account', accounts.records[0]!.id);
     expect((await s.sales.convertLead(maria, lead.id)).contact.name).toBe('Retry Lead');
   });
 
-  it('takes over a conversion interrupted by a crash and removes what it had created', async () => {
+  it('preserves edited or referenced partial records from an interrupted conversion', async () => {
     const lead = await s.records.create(maria, 'lead', { first_name: 'Crash', last_name: 'Lead', company: 'Crash Labs', status: 'Qualified' });
     const orphan = await s.records.create(maria, 'account', { name: 'Crash Labs' });
     const claim = (at: string | null) => s.db.run("INSERT INTO lead_conversion_claims (lead_id, token, claimed_at, created) VALUES (?, 'dead', ?, ?)", [lead.id, at, JSON.stringify([orphan.id])]);
     await claim(new Date().toISOString());
     await expect(s.sales.convertLead(maria, lead.id)).rejects.toMatchObject({ status: 409 });
+    await s.records.update(maria, 'account', orphan.id, { description: 'Edited after interruption' });
+    const contact = await s.records.create(maria, 'contact', { last_name: 'Reference', account: orphan.id });
     await s.db.run('UPDATE lead_conversion_claims SET claimed_at = ? WHERE lead_id = ?', [new Date(Date.now() - 10 * 60_000).toISOString(), lead.id]);
     const results = await Promise.allSettled([s.sales.convertLead(maria, lead.id), s.sales.convertLead(maria, lead.id)]);
-    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
-    const accounts = await s.records.query(maria, 'account', { filters: { match: 'all', rules: [{ field: 'name', op: 'eq', value: 'Crash Labs' }] } });
-    expect(accounts.records.map((r) => r.id)).not.toContain(orphan.id);
-    expect(accounts.total).toBe(1);
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+    expect((await s.records.get(maria, 'account', orphan.id)).fields.description).toBe('Edited after interruption');
+    expect((await s.records.get(maria, 'contact', contact.id)).fields.account).toBe(orphan.id);
+    expect(await s.db.get('SELECT lead_id FROM lead_conversion_claims WHERE lead_id = ?', [lead.id])).toBeDefined();
+    await s.records.delete(maria, 'contact', contact.id);
+    await s.records.delete(maria, 'account', orphan.id);
+    const converted = await s.sales.convertLead(maria, lead.id);
 
     // The lead was marked converted but the claim stayed: its records are kept.
-    await s.db.run("INSERT INTO lead_conversion_claims (lead_id, created) VALUES (?, ?)", [lead.id, JSON.stringify([accounts.records[0]!.id])]);
+    await s.db.run("INSERT INTO lead_conversion_claims (lead_id, created) VALUES (?, ?)", [lead.id, JSON.stringify([converted.account.id])]);
     await expect(s.sales.convertLead(maria, lead.id)).rejects.toMatchObject({ status: 409 });
-    await s.records.get(maria, 'account', accounts.records[0]!.id);
+    await s.records.get(maria, 'account', converted.account.id);
     expect(await s.db.get('SELECT lead_id FROM lead_conversion_claims WHERE lead_id = ?', [lead.id])).toBeUndefined();
+  });
+
+  it('fences the final lead update when another conversion takes its claim', async () => {
+    const lead = await s.records.create(maria, 'lead', { first_name: 'Fence', last_name: 'Lead', company: 'Fence Labs', status: 'Qualified' });
+    const update = s.records.update.bind(s.records);
+    const spy = vi.spyOn(s.records, 'update').mockImplementation(async (...args) => {
+      if (args[1] === 'lead' && args[2] === lead.id) {
+        await s.db.run("UPDATE lead_conversion_claims SET token = 'replacement' WHERE lead_id = ?", [lead.id]);
+      }
+      return update(...args);
+    });
+    try {
+      await expect(s.sales.convertLead(maria, lead.id)).rejects.toMatchObject({ status: 409 });
+      expect((await s.records.get(maria, 'lead', lead.id)).fields.status).toBe('Qualified');
+      expect(await s.db.get('SELECT token FROM lead_conversion_claims WHERE lead_id = ?', [lead.id])).toEqual({ token: 'replacement' });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('does not take over a stale claim after its heartbeat advances', async () => {

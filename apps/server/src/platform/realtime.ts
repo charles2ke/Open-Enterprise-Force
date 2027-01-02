@@ -193,7 +193,7 @@ export class RealtimeHub {
 
   notify(userId: string, notification: NotificationDTO): void {
     this.notifyLocal(userId, notification);
-    if (this.peers.size) this.publish?.({ kind: 'notification', userId, notification });
+    this.publish?.({ kind: 'notification', userId, notification });
   }
 
   private notifyLocal(userId: string, notification: NotificationDTO): void {

@@ -64,7 +64,7 @@ export function cleanEmailHtml(html: string | null | undefined): string | null {
 /** The plain-text version of cleaned HTML; links show where they lead. */
 export function htmlText(html: string): string {
   return htmlToText(
-    html.replace(/<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g, (whole, href: string, content: string) => {
+    clean(html, (a) => (a.href ? { href: a.href, ...a } : a)).replace(/<a href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g, (whole, href: string, content: string) => {
       const label = htmlToText(content).trim();
       return !href || label === href || href === `mailto:${label}` ? whole : `${whole} (${href})`;
     }),

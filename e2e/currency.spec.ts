@@ -108,6 +108,7 @@ test('an administrator adds a currency, refreshes rate changes across tabs, and 
 
   // A second tab must refresh both its session and converted totals after a rate-only metadata update.
   const other = await page.context().newPage();
+  const settingsTab = await page.context().newPage();
   try {
     const realtimeReady = new Promise<void>((resolve) => {
       other.on('websocket', (socket) => {
@@ -121,6 +122,17 @@ test('an administrator adds a currency, refreshes rate changes across tabs, and 
     await other.getByRole('radio', { name: 'Kanban' }).click();
     await expect(other.getByText('$1.4K')).toBeVisible();
     await realtimeReady;
+    const settingsReady = new Promise<void>((resolve) => {
+      settingsTab.on('websocket', (socket) => {
+        if (!socket.url().includes('/api/realtime')) return;
+        socket.on('framereceived', ({ payload }) => {
+          if (typeof payload === 'string' && payload.includes('"type":"ready"')) resolve();
+        });
+      });
+    });
+    await settingsTab.goto(`/setup/currencies?org=${slug}`);
+    await expect(settingsTab.getByRole('region', { name: 'EUR' }).getByRole('listitem').first()).toContainText('1.25 USD');
+    await settingsReady;
 
     await page.goto('/setup/currencies');
     const euroRates = page.getByRole('region', { name: 'EUR' });
@@ -136,6 +148,7 @@ test('an administrator adds a currency, refreshes rate changes across tabs, and 
       enabled: before.enabled,
     });
     await expect(other.getByText('$2.1K')).toBeVisible();
+    await expect(settingsTab.getByRole('region', { name: 'EUR' }).getByRole('listitem').first()).toContainText('2 USD');
 
     const afterResponse = await page.request.get('/api/currencies', { headers });
     expect(afterResponse.ok()).toBe(true);
@@ -144,6 +157,7 @@ test('an administrator adds a currency, refreshes rate changes across tabs, and 
     expect(after.rates.find((r) => r.currency === 'EUR' && r.startDate === '2025-03-01')?.rate).toBe(2);
   } finally {
     await other.close();
+    await settingsTab.close();
   }
 
   await page.goto('/forecast');

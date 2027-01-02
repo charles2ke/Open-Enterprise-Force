@@ -294,7 +294,7 @@ function DeploymentHistory() {
                     </details>
                   </td>
                   <td className="px-4 py-2.5">
-                    {d.status === 'succeeded' ? <Badge color="green">{t(d.undoOf ? 'setupSandboxes.history.undo' : 'setupSandboxes.history.succeeded')}</Badge> : <Badge color="red">{t('setupSandboxes.history.failed')}</Badge>}
+                    {d.status === 'succeeded' ? <Badge color="green">{t(d.undoOf ? 'setupSandboxes.history.undoDone' : 'setupSandboxes.history.succeeded')}</Badge> : <Badge color="red">{t('setupSandboxes.history.failed')}</Badge>}
                     {d.error && <p className="mt-1 max-w-sm text-xs text-rose-600">{d.error}</p>}
                     {d.undoneAt && (
                       <p className="mt-1 text-xs text-slate-500" title={formatDateTime(d.undoneAt)}>

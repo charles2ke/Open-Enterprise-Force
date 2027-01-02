@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SqliteDb } from '../src/db/database.ts';
 import { migrate, TABLES } from '../src/db/schema.ts';
 import { prepareCsvImport } from '../src/platform/csv-import.ts';
@@ -158,6 +158,36 @@ describe('records', () => {
       await s.users.upsertRole(rep);
       expect(await found()).toContain(acct.id);
     } finally {
+      await s.users.upsertRole(rep);
+    }
+  });
+
+  it('reindexes restrictions missed during an outage and retries a failed reindex', async () => {
+    const rep = (await s.users.getRole('sales_rep'))!;
+    const restricted = {
+      ...rep.permissions,
+      fields: { ...rep.permissions.fields, account: { ...rep.permissions.fields?.account, description: 'none' } },
+    };
+    const reindex = vi.spyOn(s.records, 'reindexSearch');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await s.db.run('UPDATE roles SET permissions = ? WHERE id = ?', [JSON.stringify(restricted), rep.id]);
+      const account = await s.records.create(maria, 'account', { name: 'Outage search', description: 'missed-restriction-value' });
+      const text = async () => (await s.db.get<{ search_text: string }>('SELECT search_text FROM records WHERE id = ?', [account.id]))!.search_text;
+      expect(await text()).toContain('missed-restriction-value');
+
+      reindex.mockRejectedValueOnce(new Error('temporary reindex failure'));
+      await s.reloadConfiguration();
+      expect(await text()).toContain('missed-restriction-value');
+      await s.reloadConfiguration();
+      expect(await text()).not.toContain('missed-restriction-value');
+
+      await s.db.run('UPDATE roles SET permissions = ? WHERE id = ?', [JSON.stringify(rep.permissions), rep.id]);
+      await s.reloadConfiguration();
+      expect(await text()).toContain('missed-restriction-value');
+    } finally {
+      reindex.mockRestore();
+      log.mockRestore();
       await s.users.upsertRole(rep);
     }
   });

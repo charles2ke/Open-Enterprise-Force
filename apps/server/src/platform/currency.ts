@@ -15,6 +15,7 @@ import {
   PALETTE,
 } from '@titoforce/shared';
 import { SEEDED_CURRENCY_AUTOMATIONS } from '../automation/seeded-currency-automations.ts';
+import type { AutomationInput } from '../automation/engine.ts';
 import { type Db, jsonText, parseJson } from '../db/database.ts';
 import { badRequest, conflict } from '../util.ts';
 import { fieldSecurityProblems, firstNewProblem } from './field-security.ts';
@@ -157,6 +158,7 @@ export class CurrencyService {
       const metadata = new MetadataService(tx);
       await metadata.load();
       const { rates: _, ...settings } = metadata.currencies;
+      const previous = { ...settings };
       const corporate = input.corporate ?? settings.corporate;
       this.assertKnown(corporate);
       if (corporate !== settings.corporate) {
@@ -175,7 +177,10 @@ export class CurrencyService {
       if (enabling) await this.assertEnableAllowed(tx, metadata, settings.active);
       if (add.length) settings.enabled = true;
       await tx.run('UPDATE settings SET value = ? WHERE key = ?', [JSON.stringify(settings), SETTING]);
-      if (!add.length) return;
+      if (!add.length) {
+        if (corporate !== previous.corporate) await this.updateAutomations(tx, previous, settings);
+        return;
+      }
       for (const object of Object.keys(CURRENCY_DOCUMENTS)) {
         const def = metadata.get(object);
         if (!def || def.isCustom) continue;
@@ -185,7 +190,7 @@ export class CurrencyService {
         const fields = existing ? def.fields.map((f) => (f === existing ? { ...f, options: field.options } : f)) : [...def.fields, field];
         await metadata.saveObject({ ...def, fields });
       }
-      if (enabling) await this.updateAutomations(tx, settings.corporate);
+      if (enabling) await this.updateAutomations(tx, previous, settings);
     });
     await this.metadata.load();
     await this.users.refreshFieldRestrictions();
@@ -257,29 +262,33 @@ export class CurrencyService {
     await db.run('INSERT INTO currency_rates (currency, start_date, rate) VALUES (?, ?, ?) ON CONFLICT (currency, start_date) DO UPDATE SET rate = excluded.rate', [currency, startDate, rate]);
   }
 
-  /** Messages of the standard automations write amounts with a dollar sign: name the record's currency instead. */
-  private async updateAutomations(tx: Db, corporate: string): Promise<void> {
+  /** Reconstructs only managed variants; customized definitions are never rewritten. */
+  private currencyAutomation(seeded: AutomationInput, settings: CurrencySettings): AutomationInput {
     const dollar = "CONCAT('$', TEXT(";
+    const replacement = settings.enabled
+      ? `CONCAT(BLANKVALUE(record.currency_code, '${settings.corporate}'), ' ', TEXT(`
+      : `CONCAT('${settings.corporate}', ' ', TEXT(`;
+    const result = structuredClone(seeded);
+    for (const action of result.actions) {
+      if (action.type !== 'notify') continue;
+      action.title = action.title.replaceAll(dollar, replacement);
+      if (action.body !== undefined) action.body = action.body.replaceAll(dollar, replacement);
+    }
+    return result;
+  }
+
+  /** Keeps unmodified seeded notifications in the corporate or document currency. */
+  private async updateAutomations(tx: Db, previous: CurrencySettings, settings: CurrencySettings): Promise<void> {
     const rows = await tx.all<{ id: string; object_api_name: string; definition: unknown }>('SELECT id, object_api_name, definition FROM automations');
     for (const row of rows) {
       const definition = parseJson<Record<string, unknown>>(row.definition, {});
       const seeded = Object.values(SEEDED_CURRENCY_AUTOMATIONS).find((a) => a.object === row.object_api_name && a.name === definition.name);
-      if (!seeded || !isDeepStrictEqual(definition, seeded)) continue;
-      if (!Array.isArray(definition.actions)) continue;
-      let changed = false;
-      for (const action of definition.actions) {
-        if (!action || typeof action !== 'object' || (action as { type?: unknown }).type !== 'notify') continue;
-        const message = action as Record<string, unknown>;
-        for (const key of ['title', 'body'] as const) {
-          if (typeof message[key] !== 'string' || !message[key].includes(dollar)) continue;
-          message[key] = message[key].replaceAll(dollar, `CONCAT(BLANKVALUE(record.currency_code, '${corporate}'), ' ', TEXT(`);
-          changed = true;
-        }
-      }
-      if (!changed) continue;
+      if (!seeded || (!isDeepStrictEqual(definition, seeded) && !isDeepStrictEqual(definition, this.currencyAutomation(seeded, previous)))) continue;
+      const next = this.currencyAutomation(seeded, settings);
+      if (isDeepStrictEqual(definition, next)) continue;
       const original = typeof row.definition === 'string' ? row.definition : JSON.stringify(row.definition);
       if (original === undefined) continue;
-      await tx.run('UPDATE automations SET definition = ? WHERE id = ? AND definition = ?', [JSON.stringify(definition), row.id, original]);
+      await tx.run('UPDATE automations SET definition = ? WHERE id = ? AND definition = ?', [JSON.stringify(next), row.id, original]);
     }
   }
 }

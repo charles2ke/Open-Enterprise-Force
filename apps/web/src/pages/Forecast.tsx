@@ -180,7 +180,9 @@ export default function Forecast() {
             <span>{t('forecast.footnote')}</span>
           </p>
         </>
-      ) : null}
+      ) : (
+        <p role="status" className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">{t('forecast.unavailable')}</p>
+      )}
     </div>
   );
 }

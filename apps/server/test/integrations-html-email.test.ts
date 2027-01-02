@@ -49,6 +49,9 @@ describe('formatted emails', () => {
     expect(htmlText('<p>See <a href="https://a.example/?x=1&amp;y=2"><b>prices</b></a> or <a href="https://a.example">https://a.example</a></p>')).toBe(
       'See prices (https://a.example/?x=1&y=2) or https://a.example',
     );
+    expect(htmlText(cleanEmailHtml('<a title="Guide" href="https://example.com/guide">guide</a>')!)).toBe('guide (https://example.com/guide)');
+    expect(htmlText(cleanEmailHtml('<a style="color:red" href="https://example.com/guide"><b>guide</b></a>')!)).toBe('guide (https://example.com/guide)');
+    expect(htmlText('<a title="href=&quot;https://wrong.example&quot;" href="https://example.com/guide">guide</a>')).toBe('guide (https://example.com/guide)');
   });
 
   it('fills placeholders in as text, also in links', () => {

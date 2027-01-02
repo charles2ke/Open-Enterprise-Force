@@ -393,7 +393,9 @@ All screenshots show the demo company. Select one to see it full size, or step t
     history. Refreshing a sandbox copies production again.
   - **Deploy** compares a sandbox with production component by component: objects and fields, page layouts,
     translations, apps, automations, approval processes, agents, reports, dashboards, joined tables, roles (with their field
-    permissions) and sharing rules. You choose what to copy to production, and every deployment is recorded.
+    permissions) and sharing rules. You choose what to copy or delete in production. Deleting a component is refused
+    if it would also delete an unselected component; select those dependencies too. List views, individual translation
+    labels and role field permissions must first be removed in Setup.
     Currency settings and rates are managed separately: a document's standard currency options can be deployed only
     when they match production's active currencies. A document currency field present only in production is retained.
 - **Real-time collaboration**: pages update as soon as someone changes a record, a notification arrives or an
@@ -1242,7 +1244,6 @@ titoForce covers the core of each product area but none of these products in ful
 - **Platform**:
   - Real-time updates only reach people connected to the same server process. Running several processes would
     need a shared message bus.
-  - Deployments add and update components in production but never delete them, and they cannot be undone.
   - The GraphQL API is read-only, and joined tables cannot be used as the source of reports or dashboards.
   - Only the default organization can use the server's SMTP relay and phone number. The mailboxes and calendars of
     other organizations only sync while the organization is in use (see [Organizations](#organizations)).

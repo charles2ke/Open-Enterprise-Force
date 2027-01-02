@@ -2,6 +2,7 @@ import type { Translation } from '../../index.ts';
 
 export default {
   title: 'Prévisions des ventes',
+  unavailable: 'Les prévisions ne sont pas disponibles car la devise d’une opportunité est masquée ou un taux de change manque.',
   subtitle: {
     one: '{objects} dont la clôture est prévue sur {count} mois (à partir du début de ce mois).',
     other: '{objects} dont la clôture est prévue sur {count} mois (à partir du début de ce mois).',

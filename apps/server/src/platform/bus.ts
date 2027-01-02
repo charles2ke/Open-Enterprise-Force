@@ -180,17 +180,17 @@ export class MessageBus {
 
   /**
    * Runs `fn` unless it is running already, on this process or another one; returns whether it ran. While the
-   * connection is lost, only this process is checked.
+   * PostgreSQL work is deferred while the shared connection is unavailable.
    */
   async exclusively(name: string, fn: () => Promise<void>): Promise<boolean> {
-    if (this.held.has(name)) return false;
+    if (this.held.has(name) || (this.shared && (!this.client || this.stopped))) return false;
     this.held.add(name);
     const client = this.client;
     const key = client ? this.lockKey(name) : null;
     try {
       if (client) {
         const r = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [key]);
-        if (!r.rows[0]!.ok) return false;
+        if (!r.rows[0]!.ok || client !== this.client || this.stopped) return false;
       }
       try {
         await fn();

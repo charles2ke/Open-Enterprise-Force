@@ -113,7 +113,18 @@ interface DocumentRow {
 /** Work done once the posting's transaction has committed. */
 interface AfterCommit {
   events: RecordChangeEvent[];
-  notices: { userId: string | null; title: string; body: string; link: string }[];
+}
+
+/** A shipment whose goods cannot all be deducted: nothing of it is posted, and its owner hears why. */
+class MissingStockError extends Error {
+  ownerId: string;
+  title: string;
+
+  constructor(ownerId: string, shipment: string, products: string[]) {
+    super(`The shipment's warehouse has no inventory item for ${products.join(', ')}. Add the missing inventory items, then retry.`);
+    this.ownerId = ownerId;
+    this.title = `Stock not deducted: ${shipment}`;
+  }
 }
 
 const cents = (v: unknown): number => Math.round((Number(v) || 0) * 100);
@@ -125,6 +136,18 @@ const later = (a: string, b: string) => (a > b ? a : b);
 function sameEntry(a: Entry | null, b: Entry | null): boolean {
   const key = (e: Entry | null) => e && JSON.stringify([e.date, e.source, e.lines.map((l) => [l.account, l.amount, l.text])]);
   return key(a) === key(b);
+}
+
+function controlAccount(entry: Entry | null | undefined, object: 'invoice' | 'vendor_bill'): string | undefined {
+  const suffix = object === 'invoice' ? ': receivable' : ': payable';
+  const lines = entry?.lines.filter((line) => line.text.endsWith(suffix)) ?? [];
+  return lines.length === 1 ? lines[0]!.account : undefined;
+}
+
+async function lockPostingSettings(tx: Db): Promise<void> {
+  if (tx.dialect === 'postgres') {
+    await tx.get("SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || ?, 0))", ['posting-settings']);
+  }
 }
 
 /** Adds up the lines of each account; accounts that net to zero are left out. */
@@ -239,28 +262,33 @@ export class PostingService {
       const due = rows.filter((r) => !failed.has(r.record_id));
       if (!due.length) return;
       for (const row of due) {
-        const after: AfterCommit = { events: [], notices: [] };
+        const after: AfterCommit = { events: [] };
         try {
           await this.db.transaction((tx) => this.post(tx, row, after));
         } catch (err) {
           failed.add(row.record_id);
           const delay = Math.min(RETRY_INTERVAL_MS * 2 ** Math.min(Number(row.attempts), 10), MAX_RETRY_MS);
-          await this.db.run('UPDATE posting_queue SET attempts = attempts + 1, error = ?, retry_at = ? WHERE record_id = ? AND token = ?', [
+          const updated = await this.db.run('UPDATE posting_queue SET attempts = attempts + 1, error = ?, retry_at = ? WHERE record_id = ? AND token = ? AND attempts = ?', [
             truncate(err instanceof Error ? err.message : String(err), 500),
             new Date(Date.now() + delay).toISOString(),
             row.record_id,
             row.token,
+            Number(row.attempts),
           ]);
+          // Retries of the same change do not notify again.
+          if (err instanceof MissingStockError && updated.changes && !Number(row.attempts)) {
+            await this.notifications.notify([err.ownerId], err.title, err.message, `/r/${row.record_id}`);
+          }
           continue;
         }
         for (const e of after.events) await this.events.emit(e);
-        for (const n of after.notices) await this.notifications.notify([n.userId], n.title, n.body, n.link);
       }
     }
   }
 
   private async post(tx: Db, queued: QueueRow, after: AfterCommit): Promise<void> {
     await lockDeploymentRecords(tx);
+    await lockPostingSettings(tx);
     const lock = tx.dialect === 'postgres' ? ' FOR UPDATE' : '';
     // Whoever holds the row posts the document; everyone else finds it gone.
     const row = await tx.get<QueueRow>(`SELECT record_id, object_api_name, token, attempts, cancellation_date FROM posting_queue WHERE record_id = ?${lock}`, [queued.record_id]);
@@ -310,7 +338,7 @@ export class PostingService {
 
   // ---------- stock ----------
 
-  private async postStock({ tx, records, id, object, doc, after, cancellationDate }: PostingRun): Promise<void> {
+  private async postStock({ tx, records, id, object, doc, cancellationDate }: PostingRun): Promise<void> {
     if (!this.standard('shipment', 'sales_order', 'sales_order_line', 'inventory_item', 'stock_movement')) return;
     await lockShipmentPosting(tx, id);
     const { excluded, state } = await this.state<StockState>(tx, id, 'stock');
@@ -399,16 +427,9 @@ export class PostingService {
           // Services and subscriptions are never in stock anywhere, so only stocked products are reported.
           else if (items.length) missing.push((await records.getRaw(product))?.name ?? product);
         }
+        if (missing.length) throw new MissingStockError(ownerId, name, missing);
         await lockItems(next.moves.map((m) => m.item));
         for (const m of next.moves) await move(m.item, 'Shipment', m.quantity, next.date);
-        if (missing.length) {
-          after.notices.push({
-            userId: ownerId,
-            title: `Stock not deducted: ${name}`,
-            body: `The shipment's warehouse has no inventory item for ${missing.join(', ')}. Enter the stock movements by hand.`,
-            link: `/r/${id}`,
-          });
-        }
       }
     }
     await this.saveState(tx, id, 'stock', object, next);
@@ -509,8 +530,12 @@ export class PostingService {
     }
     if (entry) await write(`${name}${suffix(version + 1)}`, entry, entry.date, `Posted automatically for ${name}`);
     await this.saveState(tx, id, 'gl', object, { name, ownerId, entry, version: entry ? version + 1 : version, rate, settlementRate } satisfies LedgerState);
-    const settles = object === 'invoice' || object === 'vendor_bill';
-    if (settles && this.metadata.currencies.enabled && (!sameRate || !current !== !entry)) await this.enqueuePayments(tx, object, id);
+    if (object === 'invoice' || object === 'vendor_bill') {
+      const accountChanged = controlAccount(current, object) !== controlAccount(entry, object);
+      if (accountChanged || (this.metadata.currencies.enabled && (!sameRate || !current !== !entry))) {
+        await this.enqueuePayments(tx, object, id);
+      }
+    }
   }
 
   private async rateFor(tx: Db, doc: CrmRecord, state: LedgerState | null): Promise<BookedRate> {
@@ -626,9 +651,12 @@ export class PostingService {
         const tax = booked(f.tax);
         lines.push(...(await line('receivable', total, `${doc.name}: receivable`)));
         let revenue = total - tax;
+        const field = this.standard('product') ? this.metadata.field('product', 'revenue_account') : undefined;
+        const productAccounts = !!field && !field.isCustom && field.type === 'lookup' && field.referenceTo === 'gl_account';
         for (const l of await this.children(tx, records, 'invoice_line', 'invoice', doc.id)) {
           const product = str(l.fields.product);
-          const own = product ? str((await records.getRaw(product))?.fields.revenue_account) : null;
+          const chosen = productAccounts && product ? str((await records.getRaw(product))?.fields.revenue_account) : null;
+          const own = chosen && (await records.getRaw(chosen))?.object === 'gl_account' ? chosen : null;
           const amount = booked(l.fields.line_total);
           if (!own || !amount) continue;
           lines.push({ account: own, amount: -amount, text: `${doc.name}: revenue` });
@@ -651,9 +679,18 @@ export class PostingService {
         source = incoming ? 'Sales' : 'Purchasing';
         date = str(f.payment_date) ?? date;
         const amount = booked(f.amount);
-        const settled = (await this.settled(tx, records, doc, settlementRate)) ?? amount;
+        const documentObject = incoming ? 'invoice' : 'vendor_bill';
+        const documentId = str(f[documentObject]);
+        const documentState = documentId ? (await this.state<LedgerState>(tx, documentId, 'gl')).state : null;
+        const bookedSettlement = await this.settled(tx, records, doc, settlementRate);
+        const settled = bookedSettlement ?? amount;
+        const savedAccount = bookedSettlement === null ? undefined : controlAccount(documentState?.entry, documentObject);
         lines.push(...(await line('cash', incoming ? amount : -amount, `${doc.name}: ${incoming ? 'received' : 'paid'}`)));
-        lines.push(...(await line(incoming ? 'receivable' : 'payable', incoming ? -settled : settled, `${doc.name}: ${incoming ? 'receivable' : 'payable'} settled`)));
+        if (settled) lines.push({
+          account: savedAccount ?? await account(incoming ? 'receivable' : 'payable'),
+          amount: incoming ? -settled : settled,
+          text: `${doc.name}: ${incoming ? 'receivable' : 'payable'} settled`,
+        });
         lines.push(...(await line('fx', incoming ? settled - amount : amount - settled, `${doc.name}: exchange rate difference`)));
         break;
       }
@@ -742,6 +779,7 @@ export class PostingService {
   /** `configure` inside a transaction, without posting anything yet (also used when an organization is created). */
   async apply(tx: Db, input: PostingSettingsInput): Promise<void> {
     await lockDeploymentRecords(tx);
+    await lockPostingSettings(tx);
     const records = new RecordService(tx, this.metadata, this.users, this.sharing, new EventBus());
     records.onWrite = (inner, object, id, before, after) => this.enqueueWrite(inner, object, id, before, after);
     const settings = await this.settings(tx);

@@ -236,6 +236,8 @@ export interface WriteOptions {
   id?: string;
   /** Extra writes committed in the same transaction as a new record (e.g. the details of a logged email). */
   afterInsert?: (tx: Db, record: CrmRecord) => Promise<void>;
+  /** Check or update related state in the same transaction before changing an existing record. */
+  beforeUpdate?: (tx: Db) => Promise<void>;
   /**
    * The `updatedAt` of the version the edit started from. Fields someone else changed since then are not overwritten:
    * the update fails with 409 `edit_conflict` (details: EditConflictDetails). Changes to other fields are kept.
@@ -1091,7 +1093,10 @@ export class RecordService {
     const changed = new Set<string>();
     for (const k of new Set([...Object.keys(current.fields), ...Object.keys(fields)])) if (!same(current.fields[k], fields[k])) changed.add(k);
     if (newOwner !== current.ownerId) changed.add('owner_id');
-    if (!changed.size) return this.withCurrency(principal, def, this.present(principal, current, access), current);
+    if (!changed.size) {
+      if (opts.beforeUpdate) await this.db.transaction(async (tx) => opts.beforeUpdate!(tx));
+      return this.withCurrency(principal, def, this.present(principal, current, access), current);
+    }
     if ([...changed].some((k) => k !== 'owner_id' && k !== 'memo' && def.fields.some((f) => f.apiName === k && !f.isCustom && !isComputedField(f)))) {
       await this.assertNotPosted(this.db, object, id, 'changed');
     }
@@ -1122,6 +1127,7 @@ export class RecordService {
         const latest = await this.dbSnapshotMatches(tx, snapshot);
         if (!latest) return false;
       }
+      if (opts.beforeUpdate) await opts.beforeUpdate(tx);
       await this.assertManualShipmentMovement(tx, object, fields, current.fields);
       if (object === 'journal_line' && this.isStandardJournal()) await this.assertMutableLine(tx, current.fields, fields);
       if (object === 'goods_receipt' && this.isStandardObject(object)) this.assertMutableReceipt();

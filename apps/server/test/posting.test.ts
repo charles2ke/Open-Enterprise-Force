@@ -1,5 +1,6 @@
 import type { CrmRecord, RecordData } from '@titoforce/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Db, SqlParam } from '../src/db/database.ts';
 import { PostingService } from '../src/modules/posting.ts';
 import type { Principal } from '../src/platform/principal.ts';
 import { buildServices, type Services } from '../src/services.ts';
@@ -80,6 +81,57 @@ describe('general ledger posting', () => {
     expect(await s.db.get('SELECT record_id FROM posting_records')).toBeUndefined();
   });
 
+  it('holds the posting settings lock through posting and configuration transactions on PostgreSQL', async () => {
+    if (s.db.dialect !== 'postgres') return;
+    const inv = await invoice({ name: 'INV-POSTING-LOCK' }, 10);
+    const drain = vi.spyOn(s.posting, 'drain').mockResolvedValue();
+    try {
+      await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    } finally {
+      drain.mockRestore();
+    }
+    for (const action of [() => s.posting.drain(), () => s.posting.configure(admin, { enabled: true })]) {
+      let entered!: () => void;
+      let release!: () => void;
+      const inside = new Promise<void>((resolve) => { entered = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const original = s.db.transaction.bind(s.db);
+      let first = true;
+      s.db.transaction = async <T>(fn: (tx: Db) => Promise<T>, opts?: { snapshot?: boolean }) => {
+        if (!first) return original(fn, opts);
+        first = false;
+        return original((tx) => fn(new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop !== 'get') return Reflect.get(target, prop, receiver);
+            return async (sql: string, params?: SqlParam[]) => {
+              const result = await target.get(sql, params);
+              if (sql === 'SELECT value FROM settings WHERE key = ?' && params?.[0] === 'gl_posting') {
+                entered();
+                await gate;
+              }
+              return result;
+            };
+          },
+        })), opts);
+      };
+      const running = action();
+      try {
+        await inside;
+        const lock = await s.db.get<{ acquired: boolean }>(
+          "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':' || ?, 0)) AS acquired", ['posting-settings'],
+        );
+        expect(lock?.acquired).toBe(false);
+      } finally {
+        release();
+        try {
+          await running;
+        } finally {
+          s.db.transaction = original;
+        }
+      }
+    }
+  });
+
   it('posts an invoice when it is issued, corrects it when it changes and reverses it when void', async () => {
     const inv = await invoice({ name: 'INV-P1', tax_rate: 8.25 }, 100);
     expect((await ledger(inv.id)).entries).toEqual([]);
@@ -122,6 +174,33 @@ describe('general ledger posting', () => {
     expect((await ledger(payment.id)).net).toEqual({});
     expect((await ledger(bill.id)).net).toEqual({});
     await reconciles();
+  });
+
+  it('settles the accounts booked on invoices and bills, including after their postings change', async () => {
+    const receivable = await s.records.create(admin, 'gl_account', { account_number: '1199', account_name: 'Other receivables', account_type: 'Asset', active: true });
+    const payable = await s.records.create(admin, 'gl_account', { account_number: '2099', account_name: 'Other payables', account_type: 'Liability', active: true });
+    const vendor = (await s.records.query(admin, 'vendor', { pageSize: 1 })).records[0]!;
+    const inv = await invoice({ name: 'INV-BOOKED-ACCOUNT' }, 100);
+    await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+    const bill = await s.records.create(benjamin, 'vendor_bill', { name: 'BILL-BOOKED-ACCOUNT', vendor: vendor.id, status: 'Approved', bill_date: '2025-03-02', amount: 100 });
+    try {
+      await s.posting.configure(admin, { enabled: true, accounts: { receivable: receivable.id, payable: payable.id } });
+      const incoming = await s.records.create(benjamin, 'payment', { name: 'PAY-BOOKED-AR', direction: 'Incoming', invoice: inv.id, amount: 40, payment_date: '2025-03-03' }, { silent: true });
+      const outgoing = await s.records.create(benjamin, 'payment', { name: 'PAY-BOOKED-AP', direction: 'Outgoing', vendor_bill: bill.id, amount: 40, payment_date: '2025-03-03' }, { silent: true });
+      await s.posting.drain();
+      expect((await ledger(inv.id)).net.receivable).toBe(100);
+      expect((await ledger(bill.id)).net.payable).toBe(-100);
+      expect((await ledger(incoming.id)).net).toEqual({ cash: 40, receivable: -40 });
+      expect((await ledger(outgoing.id)).net).toEqual({ cash: -40, payable: 40 });
+
+      const [invoiceLine] = await find('invoice_line', 'invoice', inv.id);
+      await s.records.update(benjamin, 'invoice_line', invoiceLine!.id, { unit_price: 120 });
+      await s.records.update(benjamin, 'vendor_bill', bill.id, { amount: 120 });
+      expect((await ledger(incoming.id)).net).toEqual({ cash: 40, [receivable.id]: -40 });
+      expect((await ledger(outgoing.id)).net).toEqual({ cash: -40, [payable.id]: 40 });
+    } finally {
+      await s.posting.configure(admin, { enabled: true, accounts: { receivable: accounts.receivable, payable: accounts.payable } });
+    }
   });
 
   it('retains the cancellation date when posting is disabled', async () => {
@@ -173,6 +252,34 @@ describe('general ledger posting', () => {
     await s.records.create(benjamin, 'invoice_line', { name: 'Special', invoice: inv.id, product: product.id, quantity: 1, unit_price: 10 });
     await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
     expect((await ledger(inv.id)).net).toEqual({ receivable: 50, revenue: -40, [own.id]: -10 });
+  });
+
+  it('uses the default revenue account unless the standard product field names a GL account', async () => {
+    const own = await s.records.create(admin, 'gl_account', { account_number: '4901', account_name: 'Ignored', account_type: 'Revenue', active: true });
+    const product = await s.records.create(admin, 'product', { name: 'Custom account thing', list_price: 10, active: true, revenue_account: own.id });
+    const post = async (name: string) => {
+      const inv = await invoice({ name }, 40);
+      await s.records.create(benjamin, 'invoice_line', { name: 'Special', invoice: inv.id, product: product.id, quantity: 1, unit_price: 10 });
+      await s.records.update(benjamin, 'invoice', inv.id, { status: 'Sent' });
+      return (await ledger(inv.id)).net;
+    };
+
+    const field = s.metadata.field.bind(s.metadata);
+    const spy = vi.spyOn(s.metadata, 'field').mockImplementation((object, name) => {
+      const def = field(object, name);
+      return def && object === 'product' && name === 'revenue_account' ? { ...def, isCustom: true } : def;
+    });
+    try {
+      expect(await post('INV-CUSTOM-REVENUE')).toEqual({ receivable: 50, revenue: -50 });
+    } finally {
+      spy.mockRestore();
+    }
+
+    // A value that is not a GL account, as stored data may hold.
+    const row = await s.db.get<{ data: unknown }>('SELECT data FROM records WHERE id = ?', [product.id]);
+    const data = (typeof row!.data === 'string' ? JSON.parse(row!.data) : row!.data) as RecordData;
+    await s.db.run('UPDATE records SET data = ? WHERE id = ?', [JSON.stringify({ ...data, revenue_account: account.id }), product.id]);
+    expect(await post('INV-INVALID-REVENUE')).toEqual({ receivable: 50, revenue: -50 });
   });
 
   it('keeps automatic entries in step with their document', async () => {
@@ -510,6 +617,32 @@ describe('shipments', () => {
     expect(posted.net).toEqual({ cogs: 72, inventory: -72 });
     expect(posted.entries).toHaveLength(3);
     expect(posted.entries.map((entry) => entry.fields.entry_date)).toEqual([originalDate, originalDate, originalDate]);
+    await reconciles();
+  });
+
+  it('post nothing while the warehouse lacks an item for stocked goods, and post it all on retry', async () => {
+    const { order, hand } = await stocked(10);
+    const product = await s.records.create(admin, 'product', { name: 'Elsewhere only', list_price: 5, active: true });
+    const warehouses = (await s.records.query(admin, 'warehouse', { pageSize: 100 })).records;
+    const here = warehouses.find((w) => w.name === 'Austin Service Depot')!;
+    const elsewhere = warehouses.find((w) => w.id !== here.id)!;
+    await s.records.create(admin, 'inventory_item', { name: 'Elsewhere', product: product.id, warehouse: elsewhere.id, unit_cost: 1 });
+    await s.records.create(admin, 'sales_order_line', { name: 'Missing', sales_order: order.id, product: product.id, quantity: 1, unit_price: 5 });
+
+    const shipment = await s.records.create(mateo, 'shipment', { name: 'SHP-MISSING', sales_order: order.id, status: 'Shipped' });
+    expect(await hand()).toBe(10);
+    expect(await find('stock_movement', 'shipment', shipment.id)).toEqual([]);
+    expect((await ledger(shipment.id)).entries).toEqual([]);
+    expect((await s.posting.status(admin)).failed).toContainEqual(expect.objectContaining({
+      recordId: shipment.id,
+      error: expect.stringContaining('no inventory item for Elsewhere only'),
+    }));
+
+    await s.records.create(admin, 'inventory_item', { name: 'Here', product: product.id, warehouse: here.id, unit_cost: 1 });
+    await s.posting.retry(admin);
+    expect(await hand()).toBe(4);
+    expect(await find('stock_movement', 'shipment', shipment.id)).toHaveLength(2);
+    expect((await ledger(shipment.id)).net).toEqual({ cogs: 46, inventory: -46 });
     await reconciles();
   });
 

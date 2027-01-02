@@ -1,6 +1,7 @@
 import type { RealtimeServerMessage } from '@titoforce/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { RealtimeConnection } from '../src/platform/realtime.ts';
+import { MessageBus } from '../src/platform/bus.ts';
 import { createServices, type Services } from '../src/services.ts';
 import { createTestServices, demoUser, principal } from './helpers.ts';
 
@@ -103,13 +104,27 @@ describe.skipIf(!process.env.TITO_TEST_DATABASE_URL)('several server processes o
 
   it('runs exclusive work on one process at a time', async () => {
     let release = () => {};
-    const running = a.bus.exclusively('job', () => new Promise<void>((resolve) => (release = resolve)));
-    await vi.waitFor(async () => expect(await b.bus.exclusively('job', async () => {})).toBe(false));
+    let started = () => {};
+    const acquired = new Promise<void>((resolve) => (started = resolve));
+    const running = a.bus.exclusively('job', () => new Promise<void>((resolve) => {
+      release = resolve;
+      started();
+    }));
+    await acquired;
+    expect(await b.bus.exclusively('job', async () => {})).toBe(false);
     expect(await a.bus.exclusively('job', async () => {})).toBe(false);
     expect(await b.bus.exclusively('another job', async () => {})).toBe(true);
     release();
     expect(await running).toBe(true);
     expect(await b.bus.exclusively('job', async () => {})).toBe(true);
+  });
+
+  it('defers exclusive work without a shared connection even when the query pool works', async () => {
+    const disconnected = new MessageBus(a.db);
+    const work = vi.fn(async () => {});
+    expect(await a.db.get('SELECT 1 AS ok')).toEqual({ ok: 1 });
+    expect(await disconnected.exclusively('job', work)).toBe(false);
+    expect(work).not.toHaveBeenCalled();
   });
 
   it('leaves work of a running process alone when another one starts', async () => {
